@@ -419,6 +419,7 @@ async def cmd_top(m: Message):
         lines.append(f"{i}. {name} — {bal} 💵")
     await m.answer("🏆 Топ чата:\n" + "\n".join(lines))
 # ---------------- МИНЫ ----------------
+# ---------------- МИНЫ ----------------
 def mines_kb(gid, g):
     kb = []
     luck = get_luck(g["chat"], g["uid"])
@@ -451,12 +452,15 @@ async def cmd_mines(m: Message):
     await m.answer("💣 Мины: 3 бомбы на поле 25.\nМножитель x1.00",
                    reply_markup=mines_kb(gid, g))
 
-@dp.callback_query(F.data.regexp(r"^mn\|(\d+)\|(\d+)$"))
+@dp.callback_query(F.data.startswith("mn|"))
 async def cb_mines(c: CallbackQuery):
-    gid, idx = c.match.group(1), int(c.match.group(2))
+    parts = c.data.split("|")
+    gid, idx = parts[1], int(parts[2])
     g = GAMES.get(gid)
-    if not g or g["uid"] != c.from_user.id:
-        return await c.answer("Это не твоя игра ❌")
+    if not g:
+        return await c.answer("Игра устарела, начни новую ⏳", show_alert=True)
+    if g["uid"] != c.from_user.id:
+        return await c.answer("Это не твоя игра ❌", show_alert=True)
     if idx in g["opened"]:
         return await c.answer("Уже открыто.")
 
@@ -485,12 +489,14 @@ async def cb_mines(c: CallbackQuery):
         reply_markup=mines_kb(gid, g))
     await c.answer()
 
-@dp.callback_query(F.data.regexp(r"^mnc\|(\d+)$"))
+@dp.callback_query(F.data.startswith("mnc|"))
 async def cb_mines_cash(c: CallbackQuery):
-    gid = c.match.group(1)
+    gid = c.data.split("|")[1]
     g = GAMES.get(gid)
-    if not g or g["uid"] != c.from_user.id:
-        return await c.answer("Это не твоя игра ❌")
+    if not g:
+        return await c.answer("Игра устарела ⏳", show_alert=True)
+    if g["uid"] != c.from_user.id:
+        return await c.answer("Это не твоя игра ❌", show_alert=True)
     amount = win(g, g["mult"])
     GAMES.pop(gid, None)
     await c.message.edit_text(f"💰 Забрал {win_text(g['chat'], g['uid'], amount)}")
@@ -530,12 +536,15 @@ async def cmd_joker(m: Message):
                    "Открывай ряды, множитель растёт.",
                    reply_markup=joker_kb(gid, g))
 
-@dp.callback_query(F.data.regexp(r"^jk\|(\d+)\|(\d+)$"))
+@dp.callback_query(F.data.startswith("jk|"))
 async def cb_joker(c: CallbackQuery):
-    gid, r = c.match.group(1), int(c.match.group(2))
+    parts = c.data.split("|")
+    gid, r = parts[1], int(parts[2])
     g = GAMES.get(gid)
-    if not g or g["uid"] != c.from_user.id:
-        return await c.answer("Это не твоя игра ❌")
+    if not g:
+        return await c.answer("Игра устарела, начни новую ⏳", show_alert=True)
+    if g["uid"] != c.from_user.id:
+        return await c.answer("Это не твоя игра ❌", show_alert=True)
     if r in g["rows_open"]:
         return await c.answer("Этот ряд уже открыт.")
 
@@ -556,16 +565,19 @@ async def cb_joker(c: CallbackQuery):
         reply_markup=joker_kb(gid, g))
     await c.answer()
 
-@dp.callback_query(F.data.regexp(r"^jkc\|(\d+)$"))
+@dp.callback_query(F.data.startswith("jkc|"))
 async def cb_joker_cash(c: CallbackQuery):
-    gid = c.match.group(1)
+    gid = c.data.split("|")[1]
     g = GAMES.get(gid)
-    if not g or g["uid"] != c.from_user.id:
-        return await c.answer("Это не твоя игра ❌")
+    if not g:
+        return await c.answer("Игра устарела ⏳", show_alert=True)
+    if g["uid"] != c.from_user.id:
+        return await c.answer("Это не твоя игра ❌", show_alert=True)
     amount = win(g, g["mult"])
     GAMES.pop(gid, None)
     await c.message.edit_text(f"💰 Забрал {win_text(g['chat'], g['uid'], amount)}")
     await c.answer()
+
 # ---------------- КАРТЫ: 21 и БЛЭКДЖЕК ----------------
 SUITS = ["♠️", "♥️", "♦️", "♣️"]
 RANKS = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"]
