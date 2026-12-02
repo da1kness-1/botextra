@@ -749,6 +749,7 @@ async def cb_joker_cash(c: CallbackQuery):
     await c.answer()
 
 # ---------------- КАРТЫ: 21 и БЛЭКДЖЕК ----------------
+
 # ---------------- КАРТЫ: 21 и БЛЭКДЖЕК ----------------
 SUITS = ["♠️", "♥️", "♦️", "♣️"]
 RANKS = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"]
@@ -778,13 +779,32 @@ def total(cards):
     return s
 
 def cards_str(cards):
-    return " ".join(cards) + f"  = {total(cards)}"
+    return "  ".join(f"[{c}]" for c in cards) + f"  ➔  {total(cards)} очков"
 
 def card_kb(gid):
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🃏 Добрать", callback_data=f"cd|{gid}")],
-        [InlineKeyboardButton(text="✋ Стоп", callback_data=f"cs|{gid}")],
+        [
+            InlineKeyboardButton(text="🃏 Добрать", callback_data=f"cd|{gid}"),
+            InlineKeyboardButton(text="✋ Хватит", callback_data=f"cs|{gid}"),
+        ]
     ])
+
+def format_table(g, reveal_dealer: bool = False) -> str:
+    luck = get_luck(g["chat"], g["uid"])
+    potential = int(g["bet"] * 4.0 * luck)
+    dealer_view = (
+        cards_str(g["dealer"])
+        if reveal_dealer
+        else f"[{g['dealer'][0]}]  [❓]  ➔  {card_value(g['dealer'][0])}+ очков"
+    )
+    return (
+        f"🃏 БЛЭКДЖЕК · 21\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"👤 Твои карты:\n{cards_str(g['player'])}\n\n"
+        f"🎩 Карты дилера:\n{dealer_view}\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"💵 Ставка: {g['bet']} 💵  ·  Приз: {potential} 💵 (x4)"
+    )
 
 @dp.message(F.text.regexp(r"(?i)^(21|блэкджек|бж)\s+(\d+)$"))
 async def cmd_cards(m: Message):
@@ -800,14 +820,16 @@ async def cmd_cards(m: Message):
                    deck=deck, player=player, dealer=dealer, mode=mode)
     g = GAMES[gid]
     spend(m, bet)
-    hint = "собери ровно 21" if mode == "bj" else "не хватит — больше 21 = проигрыш"
-    text = (f"🂡 Блэкджек: {hint}\n\n"
-            f"Твои: {cards_str(player)}\nДилер: {dealer[0]} ?\n")
+
     if total(player) == 21:
-        amount = win(g, 3.0 if mode == "bj" else 2.0)
+        amount = win(g, 5.0)
         GAMES.pop(gid, None)
-        return await m.answer(text + f"\n🎉 Ровно 21! Забрал {win_text(g['chat'], g['uid'], amount)}")
-    await m.answer(text, reply_markup=card_kb(gid))
+        return await m.answer(
+            format_table(g, reveal_dealer=True)
+            + f"\n\n🔥 БЛЭКДЖЕК С РАЗДАЧИ (21)!\n🎉 Забрал {win_text(g['chat'], g['uid'], amount)}"
+        )
+
+    await m.answer(format_table(g), reply_markup=card_kb(gid))
 
 @dp.callback_query(F.data.startswith("cd|"))
 async def cb_hit(c: CallbackQuery):
@@ -819,21 +841,27 @@ async def cb_hit(c: CallbackQuery):
         return await c.answer("Это не твоя игра ❌", show_alert=True)
     if not g["deck"]:
         return await c.answer("Колода кончилась.")
+
     g["player"].append(g["deck"].pop())
     t = total(g["player"])
+
     if t > 21:
         lose(g)
         GAMES.pop(gid, None)
         return await c.message.edit_text(
-            f"💥 Перебор! {cards_str(g['player'])}\nСтавка {g['bet']} 💵 сгорела.")
+            format_table(g, reveal_dealer=True)
+            + f"\n\n💥 ПЕРЕБОР ({t} > 21)!\n❌ Ставка {g['bet']} 💵 сгорела."
+        )
+
     if t == 21:
-        amount = win(g, 3.0 if g["mode"] == "bj" else 2.0)
+        amount = win(g, 5.0)
         GAMES.pop(gid, None)
         return await c.message.edit_text(
-            f"🎉 21! {cards_str(g['player'])}\nЗабрал {win_text(g['chat'], g['uid'], amount)}")
-    await c.message.edit_text(
-        f"Твои: {cards_str(g['player'])}\nДилер: {g['dealer'][0]} ?",
-        reply_markup=card_kb(gid))
+            format_table(g, reveal_dealer=True)
+            + f"\n\n🎯 РОВНО 21!\n🎉 Забрал {win_text(g['chat'], g['uid'], amount)}"
+        )
+
+    await c.message.edit_text(format_table(g), reply_markup=card_kb(gid))
     await c.answer()
 
 @dp.callback_query(F.data.startswith("cs|"))
@@ -844,23 +872,28 @@ async def cb_stand(c: CallbackQuery):
         return await c.answer("Игра устарела, начни новую ⏳", show_alert=True)
     if g["uid"] != c.from_user.id:
         return await c.answer("Это не твоя игра ❌", show_alert=True)
+
     while total(g["dealer"]) < 17 and g["deck"]:
         g["dealer"].append(g["deck"].pop())
+
     pt, dt = total(g["player"]), total(g["dealer"])
-    if dt > 21 or pt > dt:
-        amount = win(g, 2.0)
-        res = f"🎉 Ты выиграл! Забрал {win_text(g['chat'], g['uid'], amount)}"
+    if dt > 21:
+        amount = win(g, 4.0)
+        res = f"💥 У дилера перебор ({dt})!\n🎉 Ты победил! Забрал {win_text(g['chat'], g['uid'], amount)}"
+    elif pt > dt:
+        amount = win(g, 4.0)
+        res = f"🏆 Победа ({pt} против {dt})!\n🎉 Забрал {win_text(g['chat'], g['uid'], amount)}"
     elif pt == dt:
-        setbal(g["chat"], g["uid"], row(g["chat"], g["uid"])[0] + int(g["bet"] * 0.5))
-        res = "🤝 Ничья. Вернул половину ставки."
+        back = int(g["bet"] * 0.5)
+        setbal(g["chat"], g["uid"], row(g["chat"], g["uid"])[0] + back)
+        res = f"🤝 Ничья ({pt} = {dt}). Вернул половину ставки ({back} 💵)."
     else:
         lose(g)
-        res = f"💥 Проиграл. Дилер: {cards_str(g['dealer'])}"
-    GAMES.pop(gid, None)
-    await c.message.edit_text(
-        f"Твои: {cards_str(g['player'])}\nДилер: {cards_str(g['dealer'])}\n\n{res}")
-    await c.answer()
+        res = f"💀 Проигрыш ({pt} против {dt}).\n❌ Ставка {g['bet']} 💵 сгорела."
 
+    GAMES.pop(gid, None)
+    await c.message.edit_text(format_table(g, reveal_dealer=True) + f"\n\n{res}")
+    await c.answer()
 
 # ---------------- КУБ ----------------
 @dp.message(F.text.regexp(r"(?i)^куб\s+(\d+)\s+(\d+)$"))
