@@ -697,21 +697,43 @@ async def cb_joker(c: CallbackQuery):
         return await c.answer("Этот ряд уже открыт.")
 
     luck = get_luck(g["chat"], g["uid"])
-    if r not in g["joker_rows"] and luck > 1:
-        save_chance = 0.35 if luck == 2 else (0.6 if luck == 5 else (0.8 if luck == 10 else 0.95))
+    if r not in g["joker_rows"] and luck > 1.0:
+        save_chance = 0.95 if luck >= 100 else min(0.80, (luck - 1.0) * 0.088)
         if random.random() < save_chance:
             g["joker_rows"].add(r)
 
     g["rows_open"].add(r)
     g["mult"] *= 2.0
+
     if r not in g["joker_rows"]:
         lose(g)
         GAMES.pop(gid, None)
-        return await c.message.edit_text("💀 Череп. Ставка сгорела.")
+        await c.answer("💀")
+        await c.message.edit_text("💀")
+        skull_msg = await c.message.answer("💀")
+        await asyncio.sleep(2.2)
+        try:
+            await skull_msg.delete()
+        except Exception:
+            pass
+
+        board_lines = []
+        for idx_row in range(3):
+            mark = "🃏" if idx_row in g["joker_rows"] else "💀"
+            board_lines.append(f"Ряд {idx_row + 1}: {mark}")
+
+        return await c.message.edit_text(
+            "💀 Ты проиграл! Попался череп.\n\n"
+            + "\n".join(board_lines)
+            + f"\n\nСтавка {g['bet']} 💵 сгорела."
+        )
+
     await c.message.edit_text(
         f"🃏 Джокер найден! Множитель x{g['mult']:.2f}",
-        reply_markup=joker_kb(gid, g))
+        reply_markup=joker_kb(gid, g),
+    )
     await c.answer()
+
 
 @dp.callback_query(F.data.startswith("jkc|"))
 async def cb_joker_cash(c: CallbackQuery):
@@ -843,17 +865,29 @@ async def cmd_cube(m: Message):
         return
     if not 1 <= n <= 6:
         return await m.answer("Число от 1 до 6.")
-    dice = random.randint(1, 6)
+
+    dice_msg = await m.answer_dice(emoji="🎲")
+    dice = dice_msg.dice.value  # от 1 до 6
+    await asyncio.sleep(2.5)
+
     won = lucky_roll(m.chat.id, m.from_user.id, dice == n)
     if won:
         dice = n
+
     g = {"bet": bet, "chat": m.chat.id, "uid": m.from_user.id}
     if won:
         amount = win(g, 6.0)
-        await m.answer(f"🎲 Выпало {dice}! Угадал! Забрал {win_text(g['chat'], g['uid'], amount)}")
+        await m.reply(f"🎲 Выпало {dice}! Угадал! Забрал {win_text(g['chat'], g['uid'], amount)}")
     else:
         lose(g)
-        await m.answer(f"🎲 Выпало {dice}. Не угадал 💀")
+        status_msg = await m.reply("❌")
+        cross_msg = await m.answer("❌")
+        await asyncio.sleep(2.0)
+        try:
+            await cross_msg.delete()
+        except Exception:
+            pass
+        await status_msg.edit_text(f"🎲 Выпало {dice}. Не угадал!\n❌ Ставка {bet} 💵 сгорела.")
 
 @dp.message(F.text.regexp(r"(?i)^куб\s+(\d+)\s+(больше|меньше)\s+(\d+)$"))
 async def cmd_cube_big(m: Message):
@@ -861,20 +895,40 @@ async def cmd_cube_big(m: Message):
     bet, side, n = int(parts[1]), parts[2].lower(), int(parts[3])
     if not await check_bet(m, bet):
         return
-    dice = random.randint(1, 6)
-    ok = (dice > n) if side == "больше" else (dice < n)
-    if not ok and lucky_roll(m.chat.id, m.from_user.id, False):
-        valid = [d for d in range(1, 7) if ((d > n) if side == "больше" else (d < n))]
-        if valid:
-            dice = random.choice(valid)
-            ok = True
+    if not 1 <= n <= 6:
+        return await m.answer("Число от 1 до 6.")
+    if (side == "больше" and n >= 6) or (side == "меньше" and n <= 1):
+        return await m.answer("Невозможный диапазон.")
+
+    dice_msg = await m.answer_dice(emoji="🎲")
+    dice = dice_msg.dice.value
+    await asyncio.sleep(2.5)
+
+    base_won = (dice > n) if side == "больше" else (dice < n)
+    won = lucky_roll(m.chat.id, m.from_user.id, base_won)
+    if won and not base_won:
+        pool = [i for i in range(1, 7) if (i > n if side == "больше" else i < n)]
+        dice = random.choice(pool)
+
+    # Считаем честный множитель в зависимости от шанса
+    win_count = (6 - n) if side == "больше" else (n - 1)
+    mult = round(6.0 / win_count, 2)
+
     g = {"bet": bet, "chat": m.chat.id, "uid": m.from_user.id}
-    if ok:
-        amount = win(g, 2.0)
-        await m.answer(f"🎲 Выпало {dice}. Верно! Забрал {win_text(g['chat'], g['uid'], amount)}")
+    if won:
+        amount = win(g, mult)
+        await m.reply(f"🎲 Выпало {dice}! Угадал! Забрал {win_text(g['chat'], g['uid'], amount)}")
     else:
         lose(g)
-        await m.answer(f"🎲 Выпало {dice}. Не угадал 💀")
+        status_msg = await m.reply("❌")
+        cross_msg = await m.answer("❌")
+        await asyncio.sleep(2.0)
+        try:
+            await cross_msg.delete()
+        except Exception:
+            pass
+        await status_msg.edit_text(f"🎲 Выпало {dice}. Не угадал!\n❌ Ставка {bet} 💵 сгорела.")
+
 
 # ---------------- РУЛЕТКА ----------------
 @dp.message(F.text.regexp(r"(?i)^рул\s+(\d+)\s+(\S+)$"))
@@ -883,14 +937,15 @@ async def cmd_roul(m: Message):
     target = m.text.split()[2].lower()
     if not await check_bet(m, bet):
         return
+
     if target in ("к", "кр", "крас"):
-        won = random.choice([True] * 18 + [False] * 18)
+        bet_type = "red"
         mult = 2.0
     elif target in ("ч", "черн"):
-        won = random.choice([True] * 18 + [False] * 18)
+        bet_type = "black"
         mult = 2.0
     elif target in ("з", "зел"):
-        won = random.random() < 1 / 37
+        bet_type = "green"
         mult = 36.0
     else:
         try:
@@ -899,16 +954,52 @@ async def cmd_roul(m: Message):
             return await m.answer("Ставь: к, ч, з или число 0–36.")
         if not 0 <= num <= 36:
             return await m.answer("Число от 0 до 36.")
-        won = random.randint(0, 36) == num
+        bet_type = "num"
         mult = 36.0
-    won = lucky_roll(m.chat.id, m.from_user.id, won)
+
+    landed = random.randint(0, 36)
+    if bet_type == "red":
+        base_won = landed != 0 and landed % 2 == 1
+    elif bet_type == "black":
+        base_won = landed != 0 and landed % 2 == 0
+    elif bet_type == "green":
+        base_won = landed == 0
+    else:
+        base_won = landed == num
+
+    won = lucky_roll(m.chat.id, m.from_user.id, base_won)
+    if won and not base_won:
+        if bet_type == "red":
+            landed = random.choice([i for i in range(1, 37) if i % 2 == 1])
+        elif bet_type == "black":
+            landed = random.choice([i for i in range(1, 37) if i % 2 == 0])
+        elif bet_type == "green":
+            landed = 0
+        else:
+            landed = num
+
+    color_icon = "🟢" if landed == 0 else ("🔴" if landed % 2 == 1 else "⚫")
+
     g = {"bet": bet, "chat": m.chat.id, "uid": m.from_user.id}
     if won:
         amount = win(g, mult)
-        await m.answer(f"🎡 Выиграл! Забрал {win_text(g['chat'], g['uid'], amount)}")
+        await m.answer(
+            f"🎡 Выпало: {color_icon} {landed}!\n"
+            f"🎉 Выиграл! Забрал {win_text(g['chat'], g['uid'], amount)}"
+        )
     else:
         lose(g)
-        await m.answer("🎡 Мимо. Ставка сгорела 💀")
+        status_msg = await m.answer("❌")
+        cross_msg = await m.answer("❌")
+        await asyncio.sleep(2.2)
+        try:
+            await cross_msg.delete()
+        except Exception:
+            pass
+        await status_msg.edit_text(
+            f"🎡 Выпало: {color_icon} {landed}.\n"
+            f"❌ Ты проиграл! Ставка {bet} 💵 сгорела."
+        )
 
 # ---------------- СЛОТЫ (АНИМИРОВАННЫЙ 🎰) ----------------
 def slot_mult(val: int) -> float:
