@@ -781,7 +781,7 @@ def cards_str(cards):
 
 def card_kb(gid):
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🃏 Добрать", callback_data=f"cd|{gid}")],
+        [InlineKeyboardButton(text="🃏 Еще", callback_data=f"cd|{gid}")],
         [InlineKeyboardButton(text="✋ Стоп", callback_data=f"cs|{gid}")],
     ])
 
