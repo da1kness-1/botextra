@@ -210,6 +210,7 @@ def lucky_roll(chat, uid, base_win: bool) -> bool:
         if random.random() < chance:
             return True
     return False
+
 # ---------------- АДМИН-ПАНЕЛЬ ----------------
 @dp.message(Command("admin"))
 @dp.message(F.text.lower().in_({"админ", "👑 админ"}))
@@ -220,21 +221,24 @@ async def cmd_admin(m: Message):
     await m.answer(
         f"👑 Панель создателя (твоя удача: 🍀 x{cur_luck}):\n\n"
         "• Кнопки ниже — деньги и удача для себя\n"
+        "• `удача 10` — поставить удачу себе (`1`, `2`, `5`, `10`, `100`)\n"
+        "• Выдать удачу другому игроку:\n"
+        "  — ответом (Reply) на сообщение: `удача 10`\n"
+        "  — по юзернейму: `удача @username 10`\n"
+        "  — по ID: `удача 123456789 10`\n"
         "• `себе 50000` — начислить себе любую сумму\n"
-        "• `удача 2` / `5` / `10` / `100` / `1` — удача себе (или ответом на игрока)\n"
         "• Ответом на сообщение игрока:\n"
         "  — `выдать 50000` / `забрать 50000`\n"
-        "  — `безлимит` — снять лимит переводов 10 млн/день\n"
-        "  — `вернутьлимит` — вернуть лимит 10 млн/день\n"
-        "  — `сброслимит` — обнулить переведённое за сегодня",
+        "  — `безлимит` / `вернутьлимит` / `сброслимит`",
         reply_markup=admin_inline_kb(),
     )
 
-@dp.callback_query(F.data.regexp(r"^adm\|(add|zero|stat|luck)\|(\d+)$"))
+@dp.callback_query(F.data.startswith("adm|"))
 async def cb_admin(c: CallbackQuery):
     if not is_admin(c.from_user.id):
         return await c.answer("Доступ запрещён ❌", show_alert=True)
-    action, val = c.match.group(1), int(c.match.group(2))
+    parts = c.data.split("|")
+    action, val = parts[1], int(parts[2])
     chat, uid = c.message.chat.id, c.from_user.id
     if action == "add":
         new_bal = row(chat, uid)[0] + val
@@ -266,112 +270,37 @@ async def cb_admin(c: CallbackQuery):
             reply_markup=admin_inline_kb(),
         )
 
-@dp.message(F.text.regexp(r"(?i)^удача\s+(1|2|5|10|100)$"))
+@dp.message(F.text.regexp(r"(?i)^удача\s+(?:(\S+)\s+)?(1|2|5|10|100)$"))
 async def cmd_admin_luck(m: Message):
     if not is_admin(m.from_user.id):
         return
-    mult = int(m.text.split()[1])
-    if m.reply_to_message:
+    parts = m.text.split()
+    mult = int(parts[-1])
+
+    # 1. Ответом (Reply) на сообщение игрока
+    if m.reply_to_message and not m.reply_to_message.from_user.is_bot:
         target = m.reply_to_message.from_user
         set_luck(m.chat.id, target.id, mult)
-        await m.answer(f"👑 Игроку {target.first_name} установлена удача 🍀 x{mult}!")
-    else:
-        set_luck(m.chat.id, m.from_user.id, mult)
-        await m.answer(f"👑 Тебе установлена удача 🍀 x{mult}!")
+        return await m.answer(f"👑 Игроку {target.first_name} установлена удача 🍀 x{mult}!")
 
-@dp.message(F.text.regexp(r"(?i)^себе\s+(\d+)$"))
-async def cmd_admin_self(m: Message):
-    if not is_admin(m.from_user.id):
-        return
-    amount = int(m.text.split()[1])
-    new_bal = row(m.chat.id, m.from_user.id)[0] + amount
-    setbal(m.chat.id, m.from_user.id, new_bal)
-    await m.answer(f"👑 Начислено +{amount} 💵\nТвой баланс: {new_bal}")
+    # 2. Если указан @username или ID (удача @user 10 / удача 123456 10)
+    if len(parts) == 3:
+        who = parts[1]
+        if who.isdigit():
+            target_id = int(who)
+            set_luck(m.chat.id, target_id, mult)
+            return await m.answer(f"👑 Игроку с ID `{target_id}` установлена удача 🍀 x{mult}!")
+        if who.startswith("@"):
+            try:
+                member = await bot.get_chat_member(m.chat.id, who)
+                set_luck(m.chat.id, member.user.id, mult)
+                return await m.answer(f"👑 Игроку {member.user.first_name} ({who}) установлена удача 🍀 x{mult}!")
+            except Exception:
+                return await m.answer("❌ Не удалось найти игрока по @username. Ответь (Reply) на его сообщение или укажи цифровой ID.")
 
-@dp.message(F.text.regexp(r"(?i)^(выдать|забрать)\s+(\d+)$"))
-async def cmd_admin_give(m: Message):
-    if not is_admin(m.from_user.id):
-        return
-    if not m.reply_to_message:
-        return await m.answer("Используй эту команду ответом (Reply) на сообщение игрока.")
-    parts = m.text.split()
-    action, amount = parts[0].lower(), int(parts[1])
-    target = m.reply_to_message.from_user
-    cur = row(m.chat.id, target.id)[0]
-    new_bal = cur + amount if action == "выдать" else max(0, cur - amount)
-    setbal(m.chat.id, target.id, new_bal)
-    sign = "+" if action == "выдать" else "-"
-    await m.answer(f"👑 {target.first_name}: {sign}{amount} 💵\nНовый баланс: {new_bal} 💵")
-
-@dp.message(F.text.lower().in_({"безлимит", "снятьлимит"}))
-async def cmd_admin_unlim(m: Message):
-    if not is_admin(m.from_user.id):
-        return
-    if not m.reply_to_message:
-        return await m.answer("Ответь (Reply) этой командой на сообщение игрока.")
-    target = m.reply_to_message.from_user
-    set_unlimited(m.chat.id, target.id, 1)
-    await m.answer(f"👑 Для игрока {target.first_name} снят дневной лимит переводов (безлимит ♾️).")
-
-@dp.message(F.text.lower().in_({"вернутьлимит", "лимит"}))
-async def cmd_admin_relim(m: Message):
-    if not is_admin(m.from_user.id):
-        return
-    if not m.reply_to_message:
-        return await m.answer("Ответь (Reply) этой командой на сообщение игрока.")
-    target = m.reply_to_message.from_user
-    set_unlimited(m.chat.id, target.id, 0)
-    await m.answer(f"👑 Для игрока {target.first_name} возвращён лимит 10 000 000 💵 в день.")
-
-@dp.message(F.text.lower() == "сброслимит")
-async def cmd_admin_reset_lim(m: Message):
-    if not is_admin(m.from_user.id):
-        return
-    if not m.reply_to_message:
-        return await m.answer("Ответь (Reply) этой командой на сообщение игрока.")
-    target = m.reply_to_message.from_user
-    reset_daily_sent(m.chat.id, target.id)
-    await m.answer(f"👑 Дневной счётчик переводов для {target.first_name} сброшен на 0.")
-
-# ---------------- ПЕРЕВОДЫ МЕЖДУ ИГРОКАМИ ----------------
-@dp.message(F.text.regexp(r"(?i)^(перевод|передать|дать)\s+(\d+)$"))
-async def cmd_transfer(m: Message):
-    if not m.reply_to_message:
-        return await m.answer("Чтобы перевести 💵, ответь (Reply) на сообщение игрока и напиши:\n`перевод 5000`")
-    sender = m.from_user
-    target = m.reply_to_message.from_user
-    if target.is_bot:
-        return await m.answer("Ботам переводить 💵 нельзя.")
-    if target.id == sender.id:
-        return await m.answer("Нельзя перевести деньги самому себе.")
-
-    amount = int(m.text.split()[1])
-    if amount <= 0:
-        return await m.answer("Сумма перевода должна быть больше нуля.")
-
-    chat = m.chat.id
-    sender_bal = row(chat, sender.id)[0]
-    if amount > sender_bal:
-        return await m.answer(f"Не хватает 💵. Твой баланс: {sender_bal}")
-
-    _, sent_today, unlimited = get_transfer_info(chat, sender.id)
-    if not is_admin(sender.id) and unlimited == 0:
-        left = DAILY_TRANSFER_LIMIT - sent_today
-        if amount > left:
-            return await m.answer(
-                f"🚫 Превышен дневной лимит переводов (10 000 000 💵 в день).\n"
-                f"Сегодня уже переведено: {sent_today} 💵\n"
-                f"Осталось доступно сегодня: {max(0, left)} 💵"
-            )
-
-    setbal(chat, sender.id, sender_bal - amount)
-    setbal(chat, target.id, row(chat, target.id)[0] + amount)
-    if not is_admin(sender.id) and unlimited == 0:
-        add_transfer_sent(chat, sender.id, amount)
-
-    await m.answer(
-        f"💸 {sender.first_name} перевёл(а) {amount} 💵 игроку {target.first_name}!"
-    )
+    # 3. Если просто написали: удача 10 (себе)
+    set_luck(m.chat.id, m.from_user.id, mult)
+    await m.answer(f"👑 Тебе установлена удача 🍀 x{mult}!")
 
 # ---------------- меню ----------------
 @dp.message(Command("start", "menu", "help"))
