@@ -475,11 +475,37 @@ async def cb_mines(c: CallbackQuery):
                 swap = random.choice(safe_cells)
                 g["board"][idx], g["board"][swap] = 0, -1
 
-    g["opened"].add(idx)
+        g["opened"].add(idx)
     if g["board"][idx] == -1:
         lose(g)
         GAMES.pop(gid, None)
-        return await c.message.edit_text(f"💥 Бомба! Ставка {g['bet']} 💵 сгорела.")
+        await c.answer("💣 Ой-ой...")
+        boom_msg = await c.message.answer("💣")
+        await asyncio.sleep(1.2)
+        await boom_msg.delete()
+
+        # Показываем всё поле, где лежали бомбы
+        grid = []
+        for r in range(5):
+            row_str = ""
+            for col in range(5):
+                cell = r * 5 + col
+                if cell == idx:
+                    row_str += "💥"
+                elif g["board"][cell] == -1:
+                    row_str += "💣"
+                elif cell in g["opened"]:
+                    row_str += "🟩"
+                else:
+                    row_str += "⬜"
+            grid.append(row_str)
+
+        return await c.message.edit_text(
+            f"💥 БА-БАХ! Ты подорвался на мине!\n\n"
+            + "\n".join(grid)
+            + f"\n\nСтавка {g['bet']} 💵 сгорела."
+        )
+
     g["mult"] *= 1.35
     if len(g["opened"]) == 22:
         amount = win(g, g["mult"])
