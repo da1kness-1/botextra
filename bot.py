@@ -194,7 +194,7 @@ MENU = (
     "┃ 🂡 `21 1000` / `бж 1000` — карты (до x5)\n"
     "┃ 🎲 `куб 1000 3` — угадай грань 1–6\n"
     "┃ 🎲 `куб 1000 больше 4` — больше/меньше\n"
-    "┃ 🎡 `рул 1000 к` — рулетка (`к`/`ч`/`з`/0–36)\n"
+    "┃ 🎡 `рул 1000 к` — рулетка (`к`/`ч`/`з`)\n"
     "┃ 📜 `лог` — лента 10 выпадений рулетки\n"
     "┃ 🎰 `слот 1000` — автоматы 3×3 (до x10)\n"
     "┗━━━━━━━━━━━━━━━━━━━━━━━"
@@ -811,7 +811,7 @@ def cards_str(cards):
 def card_kb(gid):
     return InlineKeyboardMarkup(inline_keyboard=[
         [
-            InlineKeyboardButton(text="🃏 Добрать", callback_data=f"cd|{gid}"),
+            InlineKeyboardButton(text="🃏 Еще", callback_data=f"cd|{gid}"),
             InlineKeyboardButton(text="✋ Хватит", callback_data=f"cs|{gid}"),
         ]
     ])
