@@ -1116,7 +1116,7 @@ def slot_mult(val: int) -> float:
         return 1.5   # любые 2 одинаковых символа
     return 0.0
 
-@dp.message(F.text.regexp(r"(?i)^слот\s+(\d+)$"))
+@dp.message(F.text.regexp(r"(?i)^казино\s+(\d+)$"))
 async def cmd_slot(m: Message):
     bet = int(m.text.split()[1])
     if not await check_bet(m, bet):
