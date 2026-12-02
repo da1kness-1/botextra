@@ -38,27 +38,34 @@ db.execute("""CREATE TABLE IF NOT EXISTS transfers(
  chat INTEGER, uid INTEGER, tday TEXT, sent INTEGER DEFAULT 0, unlimited INTEGER DEFAULT 0,
  PRIMARY KEY(chat, uid))""")
 db.execute("""CREATE TABLE IF NOT EXISTS luck(
- chat INTEGER, uid INTEGER, mult INTEGER DEFAULT 1,
+ chat INTEGER, uid INTEGER, mult REAL DEFAULT 1.0,
  PRIMARY KEY(chat, uid))""")
 db.commit()
 
-def row(chat, uid):
-    r = db.execute("SELECT bal, bday FROM users WHERE chat=? AND uid=?",
-                   (chat, uid)).fetchone()
-    return r if r else (0, "")
+MAX_PLAYER_LUCK = 10.0
+LUCK_STEP = 0.2
+LUCK_BASE_PRICE = 50_000
 
-def setbal(chat, uid, v):
-    bday = row(chat, uid)[1]
-    db.execute("INSERT OR REPLACE INTO users VALUES(?,?,?,?)", (chat, uid, max(0, v), bday))
-    db.commit()
+def fmt_luck(mult: float) -> str:
+    return f"{mult:g}"
 
-def get_luck(chat, uid) -> int:
+def get_luck(chat, uid) -> float:
     r = db.execute("SELECT mult FROM luck WHERE chat=? AND uid=?", (chat, uid)).fetchone()
-    return r[0] if r else 1
+    return round(float(r[0]), 2) if r else 1.0
 
-def set_luck(chat, uid, mult: int):
-    db.execute("INSERT OR REPLACE INTO luck VALUES(?,?,?)", (chat, uid, max(1, mult)))
+def set_luck(chat, uid, mult: float):
+    db.execute("INSERT OR REPLACE INTO luck VALUES(?,?,?)", (chat, uid, round(max(1.0, float(mult)), 2)))
     db.commit()
+
+def get_luck_upgrade_info(cur_luck: float):
+    """Возвращает (следующая_удача, цена) или (None, None), если достигнут потолок 10x."""
+    if cur_luck >= MAX_PLAYER_LUCK:
+        return None, None
+    # Считаем сколько шагов по 0.2 уже сделано от 1.0
+    level = max(0, round((cur_luck - 1.0) / LUCK_STEP))
+    next_luck = round(min(MAX_PLAYER_LUCK, 1.0 + (level + 1) * LUCK_STEP), 1)
+    price = LUCK_BASE_PRICE * (2 ** level)
+    return next_luck, price
 
 def get_transfer_info(chat, uid):
     today = datetime.date.today().isoformat()
@@ -118,8 +125,8 @@ GAMES = {}
 
 def get_main_kb(uid: int) -> ReplyKeyboardMarkup:
     rows = [
-        [KeyboardButton(text="💵 Баланс"), KeyboardButton(text="🎁 Бонус"), KeyboardButton(text="🏆 Топ")],
-        [KeyboardButton(text="📋 Меню")],
+        [KeyboardButton(text="💵 Баланс"), KeyboardButton(text="🎁 Бонус"), KeyboardButton(text="🍀 Удача")],
+        [KeyboardButton(text="🏆 Топ"), KeyboardButton(text="📋 Меню")],
     ]
     if is_admin(uid):
         rows.append([KeyboardButton(text="👑 Админ")])
@@ -270,12 +277,12 @@ async def cb_admin(c: CallbackQuery):
             reply_markup=admin_inline_kb(),
         )
 
-@dp.message(F.text.regexp(r"(?i)^удача\s+(?:(\S+)\s+)?(1|2|5|10|100)$"))
+@dp.message(F.text.regexp(r"(?i)^удача\s+(?:(\S+)\s+)?(\d+(?:\.\d+)?)$"))
 async def cmd_admin_luck(m: Message):
     if not is_admin(m.from_user.id):
         return
     parts = m.text.split()
-    mult = int(parts[-1])
+    mult = float(parts[-1])
 
     # 1. Ответом (Reply) на сообщение игрока
     if m.reply_to_message and not m.reply_to_message.from_user.is_bot:
@@ -319,7 +326,7 @@ async def cmd_bal(m: Message):
     else:
         lim_text = f"{max(0, DAILY_TRANSFER_LIMIT - sent_today)} / {DAILY_TRANSFER_LIMIT} 💵"
     await m.answer(
-        f"💵 Твой баланс: {bal}\n🍀 Удача: x{luck}\n💸 Лимит переводов сегодня: {lim_text}",
+        f"💵 Твой баланс: {bal}\n🍀 Удача: x{fmt_luck(luck)}\n💸 Лимит переводов сегодня: {lim_text}",
         reply_markup=get_main_kb(m.from_user.id),
     )
 
@@ -331,6 +338,62 @@ async def cmd_bonus(m: Message):
         await m.answer("Бонус уже получен сегодня. Приходи завтра 😼", reply_markup=get_main_kb(m.from_user.id))
     else:
         await m.answer(f"🎁 +{got} 💵\nБаланс: {row(m.chat.id, m.from_user.id)[0]}", reply_markup=get_main_kb(m.from_user.id))
+
+def luck_shop_kb(uid: int, can_buy: bool) -> InlineKeyboardMarkup:
+    if not can_buy:
+        return InlineKeyboardMarkup(inline_keyboard=[])
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⬆️ Купить +0.2 🍀", callback_data=f"buyluck|{uid}")]
+    ])
+
+def luck_shop_text(chat: int, uid: int) -> tuple[str, bool]:
+    bal = row(chat, uid)[0]
+    cur = get_luck(chat, uid)
+    next_luck, price = get_luck_upgrade_info(cur)
+    if next_luck is None:
+        return (
+            f"🍀 Твоя удача: x{fmt_luck(cur)} (МАКСИМУМ)\n"
+            f"💵 Баланс: {bal}",
+            False,
+        )
+    return (
+        f"🍀 Прокачка удачи\n\n"
+        f"• Текущая удача: x{fmt_luck(cur)}\n"
+        f"• Следующий уровень: x{fmt_luck(next_luck)} (+0.2)\n"
+        f"• Цена улучшения: {price:,} 💵\n"
+        f"• Твой баланс: {bal:,} 💵".replace(",", " "),
+        True,
+    )
+
+@dp.message(Command("luck", "удача"))
+@dp.message(F.text.lower().in_({"🍀 удача", "купить удачу", "улучшить удачу"}))
+async def cmd_luck_shop(m: Message):
+    text, can_buy = luck_shop_text(m.chat.id, m.from_user.id)
+    await m.answer(text, reply_markup=luck_shop_kb(m.from_user.id, can_buy))
+
+@dp.callback_query(F.data.startswith("buyluck|"))
+async def cb_buy_luck(c: CallbackQuery):
+    owner_id = int(c.data.split("|")[1])
+    if c.from_user.id != owner_id:
+        return await c.answer("Это не твоё меню ❌", show_alert=True)
+
+    chat, uid = c.message.chat.id, c.from_user.id
+    cur = get_luck(chat, uid)
+    next_luck, price = get_luck_upgrade_info(cur)
+    if next_luck is None:
+        return await c.answer("У тебя уже максимальная удача x10!", show_alert=True)
+
+    bal = row(chat, uid)[0]
+    if bal < price:
+        return await c.answer(f"Не хватает 💵! Нужно {price}, у тебя {bal}.", show_alert=True)
+
+    setbal(chat, uid, bal - price)
+    set_luck(chat, uid, next_luck)
+    await c.answer(f"🍀 Удача улучшена до x{fmt_luck(next_luck)}!")
+
+    text, can_buy = luck_shop_text(chat, uid)
+    await c.message.edit_text(text, reply_markup=luck_shop_kb(uid, can_buy))
+
 
 @dp.message(Command("top", "топ"))
 @dp.message(F.text.lower().in_({"топ", "🏆 топ"}))
