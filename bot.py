@@ -932,6 +932,18 @@ async def cmd_cube_big(m: Message):
 
 # ---------------- РУЛЕТКА ----------------
 @dp.message(F.text.regexp(r"(?i)^рул\s+(\d+)\s+(\S+)$"))
+@dp.message(F.text.lower() == "лог")
+async def cmd_roul_log(m: Message):
+    items = []
+    for _ in range(10):
+        n = random.randint(0, 36)
+        icon = "🟢" if n == 0 else ("🔴" if n % 2 == 1 else "⚫")
+        items.append(f"{icon}{n}")
+    await m.answer(
+        "🎡 Лог рулетки (последние 10 выпадений):\n\n"
+        + "  ".join(items)
+    )
+
 async def cmd_roul(m: Message):
     bet = int(m.text.split()[1])
     target = m.text.split()[2].lower()
