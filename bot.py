@@ -522,7 +522,39 @@ async def cb_mines(c: CallbackQuery):
         reply_markup=mines_kb(gid, g),
     )
     await c.answer()
-("mn|"))
+def mines_kb(gid, g):
+    kb = []
+    luck = get_luck(g["chat"], g["uid"])
+    for r in range(5):
+        line = []
+        for c in range(5):
+            i = r * 5 + c
+            if i in g["opened"]:
+                t = "💣" if g["board"][i] == -1 else "🟩"
+            else:
+                t = "⬜"
+            line.append(InlineKeyboardButton(text=t, callback_data=f"mn|{gid}|{i}"))
+        kb.append(line)
+    potential = int(g["bet"] * g["mult"] * luck)
+    kb.append([InlineKeyboardButton(text=f"💰 Забрать {potential}",
+                                    callback_data=f"mnc|{gid}")])
+    return InlineKeyboardMarkup(inline_keyboard=kb)
+
+@dp.message(F.text.regexp(r"(?i)^мины\s+(\d+)$"))
+async def cmd_mines(m: Message):
+    bet = int(m.text.split()[1])
+    if not await check_bet(m, bet):
+        return
+    board = [-1] * 3 + [0] * 22
+    random.shuffle(board)
+    gid = new_game(m.chat.id, m.from_user.id, "mines", bet,
+                   board=board, opened=set(), mult=1.0)
+    g = GAMES[gid]
+    spend(m, bet)
+    await m.answer("💣 Мины: 3 бомбы на поле 25.\nМножитель x1.00",
+                   reply_markup=mines_kb(gid, g))
+
+@dp.callback_query(F.data.startswith("mn|"))
 async def cb_mines(c: CallbackQuery):
     parts = c.data.split("|")
     gid, idx = parts[1], int(parts[2])
@@ -535,16 +567,16 @@ async def cb_mines(c: CallbackQuery):
         return await c.answer("Уже открыто.")
 
     luck = get_luck(g["chat"], g["uid"])
-    if g["board"][idx] == -1 and luck > 1:
-        save_chance = 0.4 if luck == 2 else (0.65 if luck == 5 else (0.85 if luck == 10 else 0.97))
+    if g["board"][idx] == -1 and luck > 1.0:
+        save_chance = 0.97 if luck >= 100 else min(0.85, (luck - 1.0) * 0.095)
         if random.random() < save_chance:
             safe_cells = [i for i in range(25) if i not in g["opened"] and g["board"][i] == 0]
             if safe_cells:
                 swap = random.choice(safe_cells)
                 g["board"][idx], g["board"][swap] = 0, -1
 
-        
-            g["opened"].add(idx)
+    g["opened"].add(idx)
+
     if g["board"][idx] == -1:
         lose(g)
         GAMES.pop(gid, None)
@@ -573,7 +605,7 @@ async def cb_mines(c: CallbackQuery):
             grid.append(row_str)
 
         return await c.message.edit_text(
-            f"💥 БА-БАХ! Ты подорвался на мине!\n\n"
+            "💥 БА-БАХ! Ты подорвался на мине!\n\n"
             + "\n".join(grid)
             + f"\n\nСтавка {g['bet']} 💵 сгорела."
         )
@@ -583,11 +615,27 @@ async def cb_mines(c: CallbackQuery):
         amount = win(g, g["mult"])
         GAMES.pop(gid, None)
         return await c.message.edit_text(f"🎉 Все клетки чистые! Забрал {win_text(g['chat'], g['uid'], amount)}")
+
     potential = int(g["bet"] * g["mult"] * luck)
     await c.message.edit_text(
         f"💣 Мины · множитель x{g['mult']:.2f} · забрать {potential}",
-        reply_markup=mines_kb(gid, g))
+        reply_markup=mines_kb(gid, g),
+    )
     await c.answer()
+
+@dp.callback_query(F.data.startswith("mnc|"))
+async def cb_mines_cash(c: CallbackQuery):
+    gid = c.data.split("|")[1]
+    g = GAMES.get(gid)
+    if not g:
+        return await c.answer("Игра устарела ⏳", show_alert=True)
+    if g["uid"] != c.from_user.id:
+        return await c.answer("Это не твоя игра ❌", show_alert=True)
+    amount = win(g, g["mult"])
+    GAMES.pop(gid, None)
+    await c.message.edit_text(f"💰 Забрал {win_text(g['chat'], g['uid'], amount)}")
+    await c.answer()
+
 
 @dp.callback_query(F.data.startswith("mnc|"))
 async def cb_mines_cash(c: CallbackQuery):
