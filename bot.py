@@ -750,38 +750,41 @@ async def cmd_roul(m: Message):
         lose(g)
         await m.answer("🎡 Мимо. Ставка сгорела 💀")
 
-# ---------------- СЛОТЫ ----------------
-SLOT_SYM = ["🍒", "🍋", "🍊", "🍉", "🔔", "⭐", "💎", "7️⃣"]
+# ---------------- СЛОТЫ (АНИМИРОВАННЫЙ 🎰) ----------------
+def slot_mult(val: int) -> float:
+    if val == 64:
+        return 10.0  # 7️⃣ 7️⃣ 7️⃣
+    if val in (1, 22, 43):
+        return 3.0   # три одинаковых (BAR, ягоды или лимоны)
+    v = val - 1
+    c1, c2, c3 = v % 4, (v // 4) % 4, (v // 16) % 4
+    if c1 == c2 or c2 == c3 or c1 == c3:
+        return 1.5   # любые 2 одинаковых символа
+    return 0.0
 
 @dp.message(F.text.regexp(r"(?i)^слот\s+(\d+)$"))
 async def cmd_slot(m: Message):
     bet = int(m.text.split()[1])
     if not await check_bet(m, bet):
         return
-    grid = [[random.choice(SLOT_SYM) for _ in range(3)] for _ in range(3)]
-    count = sum(1 for r in grid if r[0] == r[1] == r[2])
-    if count == 0 and lucky_roll(m.chat.id, m.from_user.id, False):
-        sym = random.choice(SLOT_SYM)
-        grid[1] = [sym, sym, sym]
-        count = 1
-    lines = [" | ".join(r) for r in grid]
-    if count >= 3:
-        mult = 8.0
-    elif count == 2:
-        mult = 3.0
-    elif count == 1:
-        mult = 1.5
-    else:
-        mult = 0.0
+
+    msg = await m.answer_dice(emoji="🎰")
+    val = msg.dice.value  # от 1 до 64
+    mult = slot_mult(val)
+
+    await asyncio.sleep(2.2)
+
     g = {"bet": bet, "chat": m.chat.id, "uid": m.from_user.id}
-    text = "🎰 Слоты:\n" + "\n".join(lines)
     if mult > 0:
         amount = win(g, mult)
-        text += f"\n\n🎉 Линий: {count}! Забрал {win_text(g['chat'], g['uid'], amount)}"
+        label = "🔥 ДЖЕКПОТ 777 (x10)!" if mult == 10.0 else (
+            "🎉 Три одинаковых (x3)!" if mult == 3.0 else "✨ Два одинаковых (x1.5)!"
+        )
+        await m.reply(f"{label}\nЗабрал {win_text(g['chat'], g['uid'], amount)}")
     else:
         lose(g)
-        text += "\n\n💥 Мимо. Ставка сгорела."
-    await m.answer(text)
+        await m.reply("💥 Все символы разные. Ставка сгорела.")
+
 
 # ---------------- вебхук / поллинг ----------------
 async def webhook_handler(request: web.Request):
