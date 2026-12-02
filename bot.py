@@ -749,6 +749,7 @@ async def cb_joker_cash(c: CallbackQuery):
     await c.answer()
 
 # ---------------- КАРТЫ: 21 и БЛЭКДЖЕК ----------------
+# ---------------- КАРТЫ: 21 и БЛЭКДЖЕК ----------------
 SUITS = ["♠️", "♥️", "♦️", "♣️"]
 RANKS = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"]
 
@@ -781,7 +782,7 @@ def cards_str(cards):
 
 def card_kb(gid):
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🃏 Еще", callback_data=f"cd|{gid}")],
+        [InlineKeyboardButton(text="🃏 Добрать", callback_data=f"cd|{gid}")],
         [InlineKeyboardButton(text="✋ Стоп", callback_data=f"cs|{gid}")],
     ])
 
@@ -808,12 +809,14 @@ async def cmd_cards(m: Message):
         return await m.answer(text + f"\n🎉 Ровно 21! Забрал {win_text(g['chat'], g['uid'], amount)}")
     await m.answer(text, reply_markup=card_kb(gid))
 
-@dp.callback_query(F.data.regexp(r"^cd\|(\d+)$"))
+@dp.callback_query(F.data.startswith("cd|"))
 async def cb_hit(c: CallbackQuery):
-    gid = c.match.group(1)
+    gid = c.data.split("|")[1]
     g = GAMES.get(gid)
-    if not g or g["uid"] != c.from_user.id:
-        return await c.answer("Это не твоя игра ❌")
+    if not g:
+        return await c.answer("Игра устарела, начни новую ⏳", show_alert=True)
+    if g["uid"] != c.from_user.id:
+        return await c.answer("Это не твоя игра ❌", show_alert=True)
     if not g["deck"]:
         return await c.answer("Колода кончилась.")
     g["player"].append(g["deck"].pop())
@@ -833,12 +836,14 @@ async def cb_hit(c: CallbackQuery):
         reply_markup=card_kb(gid))
     await c.answer()
 
-@dp.callback_query(F.data.regexp(r"^cs\|(\d+)$"))
+@dp.callback_query(F.data.startswith("cs|"))
 async def cb_stand(c: CallbackQuery):
-    gid = c.match.group(1)
+    gid = c.data.split("|")[1]
     g = GAMES.get(gid)
-    if not g or g["uid"] != c.from_user.id:
-        return await c.answer("Это не твоя игра ❌")
+    if not g:
+        return await c.answer("Игра устарела, начни новую ⏳", show_alert=True)
+    if g["uid"] != c.from_user.id:
+        return await c.answer("Это не твоя игра ❌", show_alert=True)
     while total(g["dealer"]) < 17 and g["deck"]:
         g["dealer"].append(g["deck"].pop())
     pt, dt = total(g["player"]), total(g["dealer"])
@@ -855,6 +860,7 @@ async def cb_stand(c: CallbackQuery):
     await c.message.edit_text(
         f"Твои: {cards_str(g['player'])}\nДилер: {cards_str(g['dealer'])}\n\n{res}")
     await c.answer()
+
 
 # ---------------- КУБ ----------------
 @dp.message(F.text.regexp(r"(?i)^куб\s+(\d+)\s+(\d+)$"))
