@@ -997,43 +997,54 @@ async def cmd_cube_big(m: Message):
 
 
 # ---------------- РУЛЕТКА ----------------
-@dp.message(F.text.regexp(r"(?i)^рул\s+(\d+)\s+(\S+)$"))
+# ---------------- РУЛЕТКА ----------------
 @dp.message(F.text.lower() == "лог")
 async def cmd_roul_log(m: Message):
-    items = []
-    for _ in range(10):
+    lines = ["🎡 𝗥𝗢𝗨𝗟𝗘𝗧𝗧𝗘 · ЛОГ ВЫПАДЕНИЙ", "┏━━━━━━━━━━━━━━━━━━━━━━━"]
+    for i in range(1, 11):
         n = random.randint(0, 36)
-        icon = "🟢" if n == 0 else ("🔴" if n % 2 == 1 else "⚫")
-        items.append(f"{icon}{n}")
-    await m.answer(
-        "🎡 Лог рулетки (последние 10 выпадений):\n\n"
-        + "  ".join(items)
-    )
+        if n == 0:
+            icon, color_name = "🟢", "Зелёное"
+        elif n % 2 == 1:
+            icon, color_name = "🔴", "Красное"
+        else:
+            icon, color_name = "⚫", "Чёрное"
+        lines.append(f"┃ {i:>2}. {icon} {n:<2} ({color_name})")
+    lines.append("┗━━━━━━━━━━━━━━━━━━━━━━━")
+    await m.answer("\n".join(lines))
 
+@dp.message(F.text.regexp(r"(?i)^рул\s+(\d+)\s+(\S+)$"))
 async def cmd_roul(m: Message):
-    bet = int(m.text.split()[1])
-    target = m.text.split()[2].lower()
+    parts = m.text.split()
+    bet = int(parts[1])
+    target = parts[2].lower()
     if not await check_bet(m, bet):
         return
 
     if target in ("к", "кр", "крас"):
         bet_type = "red"
+        bet_label = "🔴 Красное"
         mult = 2.0
     elif target in ("ч", "черн"):
         bet_type = "black"
+        bet_label = "⚫ Чёрное"
         mult = 2.0
     elif target in ("з", "зел"):
         bet_type = "green"
+        bet_label = "🟢 Зелёное (0)"
         mult = 36.0
     else:
         try:
             num = int(target)
         except ValueError:
-            return await m.answer("Ставь: к, ч, з или число 0–36.")
+            return await m.answer("Ставь: `к`, `ч`, `з` или число `0–36`.")
         if not 0 <= num <= 36:
-            return await m.answer("Число от 0 до 36.")
+            return await m.answer("Число должно быть от 0 до 36.")
         bet_type = "num"
+        bet_label = f"🎯 Число {num}"
         mult = 36.0
+
+    spend(m, bet)
 
     landed = random.randint(0, 36)
     if bet_type == "red":
@@ -1056,14 +1067,23 @@ async def cmd_roul(m: Message):
         else:
             landed = num
 
-    color_icon = "🟢" if landed == 0 else ("🔴" if landed % 2 == 1 else "⚫")
+    if landed == 0:
+        color_icon, color_text = "🟢", "Зелёное"
+    elif landed % 2 == 1:
+        color_icon, color_text = "🔴", "Красное"
+    else:
+        color_icon, color_text = "⚫", "Чёрное"
 
     g = {"bet": bet, "chat": m.chat.id, "uid": m.from_user.id}
     if won:
         amount = win(g, mult)
         await m.answer(
-            f"🎡 Выпало: {color_icon} {landed}!\n"
-            f"🎉 Выиграл! Забрал {win_text(g['chat'], g['uid'], amount)}"
+            f"🎡 𝗥𝗢𝗨𝗟𝗘𝗧𝗧𝗘 · ПОБЕДА!\n"
+            f"┏━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"┃ 🎯 Ставка: {fmt_num(bet)} 💵 на {bet_label}\n"
+            f"┃ 🎲 Выпало: {color_icon} {landed} ({color_text})\n"
+            f"┃ 🏆 Забрал: {win_text(g['chat'], g['uid'], amount)}\n"
+            f"┗━━━━━━━━━━━━━━━━━━━━━━━"
         )
     else:
         lose(g)
@@ -1075,9 +1095,14 @@ async def cmd_roul(m: Message):
         except Exception:
             pass
         await status_msg.edit_text(
-            f"🎡 Выпало: {color_icon} {landed}.\n"
-            f"❌ Ты проиграл! Ставка {bet} 💵 сгорела."
+            f"🎡 𝗥𝗢𝗨𝗟𝗘𝗧𝗧𝗘 · ПРОИГРЫШ\n"
+            f"┏━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"┃ 🎯 Ставка: {fmt_num(bet)} 💵 на {bet_label}\n"
+            f"┃ 🎲 Выпало: {color_icon} {landed} ({color_text})\n"
+            f"┃ ❌ Ставка {fmt_num(bet)} 💵 сгорела.\n"
+            f"┗━━━━━━━━━━━━━━━━━━━━━━━"
         )
+
 
 # ---------------- СЛОТЫ (АНИМИРОВАННЫЙ 🎰) ----------------
 def slot_mult(val: int) -> float:
