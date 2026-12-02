@@ -1,2 +1,4 @@
 aiogram==3.7.0
 aiohttp==3.9.5
+pydantic==2.9.2
+pydantic-core==2.23.4
