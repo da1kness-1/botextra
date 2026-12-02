@@ -41,6 +41,18 @@ db.execute("""CREATE TABLE IF NOT EXISTS luck(
  chat INTEGER, uid INTEGER, mult REAL DEFAULT 1.0,
  PRIMARY KEY(chat, uid))""")
 db.commit()
+db.execute("""CREATE TABLE IF NOT EXISTS settings(
+ key TEXT PRIMARY KEY, val TEXT)""")
+db.commit()
+
+def get_setting(key: str, default: str) -> str:
+    r = db.execute("SELECT val FROM settings WHERE key=?", (key,)).fetchone()
+    return r[0] if r else default
+
+def set_setting(key: str, val: str):
+    db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (key, val))
+    db.commit()
+
 def row(chat, uid):
     r = db.execute("SELECT bal, bday FROM users WHERE chat=? AND uid=?",
                    (chat, uid)).fetchone()
@@ -229,6 +241,8 @@ def lucky_roll(chat, uid, base_win: bool) -> bool:
     return False
 
 # ---------------- АДМИН-ПАНЕЛЬ ----------------
+ADMIN_WAIT_RULES: set[int] = set()
+
 @dp.message(Command("admin"))
 @dp.message(F.text.lower().in_({"админ", "👑 админ"}))
 async def cmd_admin(m: Message):
@@ -236,7 +250,7 @@ async def cmd_admin(m: Message):
         return
     cur_luck = get_luck(m.chat.id, m.from_user.id)
     await m.answer(
-        f"👑 Панель создателя (твоя удача: 🍀 x{cur_luck}):\n\n"
+        f"👑 Панель создателя (твоя удача: 🍀 x{fmt_luck(cur_luck)}):\n\n"
         "• Кнопки ниже — деньги и удача для себя\n"
         "• `удача 10` — поставить удачу себе (`1`, `2`, `5`, `10`, `100`)\n"
         "• Выдать удачу другому игроку:\n"
@@ -255,28 +269,28 @@ async def cb_admin(c: CallbackQuery):
     if not is_admin(c.from_user.id):
         return await c.answer("Доступ запрещён ❌", show_alert=True)
     parts = c.data.split("|")
-    action, val = parts[1], int(parts[2])
+    action, val = parts[1], float(parts[2])
     chat, uid = c.message.chat.id, c.from_user.id
     if action == "add":
-        new_bal = row(chat, uid)[0] + val
+        new_bal = row(chat, uid)[0] + int(val)
         setbal(chat, uid, new_bal)
-        await c.answer(f"+{val} 💵 начислено!")
+        await c.answer(f"+{int(val)} 💵 начислено!")
         await c.message.edit_text(
-            f"👑 Панель создателя\n💵 Твой баланс: {new_bal}\n🍀 Твоя удача: x{get_luck(chat, uid)}",
+            f"👑 Панель создателя\n💵 Твой баланс: {new_bal}\n🍀 Твоя удача: x{fmt_luck(get_luck(chat, uid))}",
             reply_markup=admin_inline_kb(),
         )
     elif action == "luck":
         set_luck(chat, uid, val)
-        await c.answer(f"Установлена удача 🍀 x{val}!")
+        await c.answer(f"Установлена удача 🍀 x{fmt_luck(val)}!")
         await c.message.edit_text(
-            f"👑 Панель создателя\n💵 Твой баланс: {row(chat, uid)[0]}\n🍀 Твоя удача: x{val}",
+            f"👑 Панель создателя\n💵 Твой баланс: {row(chat, uid)[0]}\n🍀 Твоя удача: x{fmt_luck(val)}",
             reply_markup=admin_inline_kb(),
         )
     elif action == "zero":
         setbal(chat, uid, 0)
         await c.answer("Баланс обнулён")
         await c.message.edit_text(
-            f"👑 Панель создателя\n💵 Твой баланс: 0\n🍀 Твоя удача: x{get_luck(chat, uid)}",
+            f"👑 Панель создателя\n💵 Твой баланс: 0\n🍀 Твоя удача: x{fmt_luck(get_luck(chat, uid))}",
             reply_markup=admin_inline_kb(),
         )
     elif action == "stat":
@@ -286,6 +300,31 @@ async def cb_admin(c: CallbackQuery):
             f"👑 Панель создателя\n👥 Уникальных игроков в базе: {total_users}\n🎮 Активных игр сейчас: {len(GAMES)}",
             reply_markup=admin_inline_kb(),
         )
+    elif action == "rules":
+        ADMIN_WAIT_RULES.add(uid)
+        await c.answer()
+        await c.message.edit_text(
+            "📝 Отправь следующим сообщением новый текст правил/меню.\n\n"
+            "• Чтобы вернуть стандартный текст — отправь слово `сброс`\n"
+            "• Чтобы отменить — отправь `отмена`",
+            parse_mode="Markdown",
+        )
+
+@dp.message(lambda m: m.from_user and m.from_user.id in ADMIN_WAIT_RULES and bool(m.text))
+async def adm_save_rules(m: Message):
+    uid = m.from_user.id
+    txt = m.text.strip()
+    if txt.lower() == "отмена":
+        ADMIN_WAIT_RULES.discard(uid)
+        return await m.answer("❌ Изменение правил отменено.", reply_markup=get_main_kb(uid))
+    if txt.lower() == "сброс":
+        set_setting("menu_text", MENU)
+        ADMIN_WAIT_RULES.discard(uid)
+        return await m.answer("✅ Правила сброшены к стандартным!", reply_markup=get_main_kb(uid))
+
+    set_setting("menu_text", m.text)
+    ADMIN_WAIT_RULES.discard(uid)
+    await m.answer("✅ Новые правила сохранены и уже отображаются игрокам!", reply_markup=get_main_kb(uid))
 
 @dp.message(F.text.regexp(r"(?i)^удача\s+(?:(\S+)\s+)?(\d+(?:\.\d+)?)$"))
 async def cmd_admin_luck(m: Message):
@@ -294,30 +333,28 @@ async def cmd_admin_luck(m: Message):
     parts = m.text.split()
     mult = float(parts[-1])
 
-    # 1. Ответом (Reply) на сообщение игрока
     if m.reply_to_message and not m.reply_to_message.from_user.is_bot:
         target = m.reply_to_message.from_user
         set_luck(m.chat.id, target.id, mult)
-        return await m.answer(f"👑 Игроку {target.first_name} установлена удача 🍀 x{mult}!")
+        return await m.answer(f"👑 Игроку {target.first_name} установлена удача 🍀 x{fmt_luck(mult)}!")
 
-    # 2. Если указан @username или ID (удача @user 10 / удача 123456 10)
     if len(parts) == 3:
         who = parts[1]
         if who.isdigit():
             target_id = int(who)
             set_luck(m.chat.id, target_id, mult)
-            return await m.answer(f"👑 Игроку с ID `{target_id}` установлена удача 🍀 x{mult}!")
+            return await m.answer(f"👑 Игроку с ID `{target_id}` установлена удача 🍀 x{fmt_luck(mult)}!")
         if who.startswith("@"):
             try:
                 member = await bot.get_chat_member(m.chat.id, who)
                 set_luck(m.chat.id, member.user.id, mult)
-                return await m.answer(f"👑 Игроку {member.user.first_name} ({who}) установлена удача 🍀 x{mult}!")
+                return await m.answer(f"👑 Игроку {member.user.first_name} ({who}) установлена удача 🍀 x{fmt_luck(mult)}!")
             except Exception:
                 return await m.answer("❌ Не удалось найти игрока по @username. Ответь (Reply) на его сообщение или укажи цифровой ID.")
 
-    # 3. Если просто написали: удача 10 (себе)
     set_luck(m.chat.id, m.from_user.id, mult)
-    await m.answer(f"👑 Тебе установлена удача 🍀 x{mult}!")
+    await m.answer(f"👑 Тебе установлена удача 🍀 x{fmt_luck(mult)}!")
+
 
 # ---------------- меню ----------------
 @dp.message(Command("start", "menu", "help"))
