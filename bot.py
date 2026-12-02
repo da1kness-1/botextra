@@ -41,6 +41,16 @@ db.execute("""CREATE TABLE IF NOT EXISTS luck(
  chat INTEGER, uid INTEGER, mult REAL DEFAULT 1.0,
  PRIMARY KEY(chat, uid))""")
 db.commit()
+def row(chat, uid):
+    r = db.execute("SELECT bal, bday FROM users WHERE chat=? AND uid=?",
+                   (chat, uid)).fetchone()
+    return r if r else (0, "")
+
+def setbal(chat, uid, v):
+    bday = row(chat, uid)[1]
+    db.execute("INSERT OR REPLACE INTO users VALUES(?,?,?,?)", (chat, uid, max(0, v), bday))
+    db.commit()
+
 
 MAX_PLAYER_LUCK = 10.0
 LUCK_STEP = 0.2
