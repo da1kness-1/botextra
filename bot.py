@@ -30,6 +30,9 @@ def is_admin(uid: int) -> bool:
 
 # ---------------- база ----------------
 DB_PATH = os.environ.get("DB_PATH", "game.db")
+def fmt_num(n: int) -> str:
+    return f"{int(n):,}".replace(",", " ")
+
 db = sqlite3.connect(DB_PATH)
 db.execute("""CREATE TABLE IF NOT EXISTS users(
  chat INTEGER, uid INTEGER, bal INTEGER, bday TEXT,
@@ -176,20 +179,25 @@ def admin_inline_kb() -> InlineKeyboardMarkup:
     ])
 
 MENU = (
-    "⚡ EXTRACOIN — игры на 💵\n\n"
-    "💵 б / /balance — баланс, удача и лимит переводов\n"
-    "🎁 бонус / /bonus — ежедневный бонус\n"
-    "💸 перевод 5000 — ответом на сообщение игрока (лимит 10 млн/день)\n"
-    "🏆 топ / /top — рейтинг чата\n\n"
-    "💣 мины 1000 — минное поле 5×5\n"
-    "🃏 джокер 1000 — найди джокера\n"
-    "🂡 21 1000 — набери ровно 21\n"
-    "🂡 бж 1000 — блэкджек против дилера\n"
-    "🎲 куб 1000 3 — угадай число 1–6\n"
-    "🎲 куб 1000 больше 4 — больше / меньше\n"
-    "🎡 рул 1000 к — рулетка: к=красное, ч=чёрное, з=зелёное\n"
-    "🎡 рул 1000 17 — на конкретное число\n"
-    "🎰 слот 1000 — слоты 3×3\n"
+    "⚡ 𝗘𝗫𝗧𝗥𝗔𝗖𝗢𝗜𝗡 · ИГРОВОЙ КЛУБ\n"
+    "┏━━━━━━━━━━━━━━━━━━━━━━━\n"
+    "┃ 💵 `б` — баланс, удача и лимит\n"
+    "┃ 🎁 `бонус` — ежедневный подарок\n"
+    "┃ 🍀 `удача` — прокачка удачи (+0.2)\n"
+    "┃ 💸 `перевод 5000` — ответом игроку\n"
+    "┃ 🏆 `топ` — таблица лидеров чата\n"
+    "┗━━━━━━━━━━━━━━━━━━━━━━━\n\n"
+    "🎮 𝗠𝗜𝗡𝗜-𝗚𝗔𝗠𝗘𝗦 · ИГРЫ\n"
+    "┏━━━━━━━━━━━━━━━━━━━━━━━\n"
+    "┃ 💣 `мины 1000` — поле 5×5 (3 бомбы)\n"
+    "┃ 🃏 `джокер 1000` — найди джокера\n"
+    "┃ 🂡 `21 1000` / `бж 1000` — карты (до x5)\n"
+    "┃ 🎲 `куб 1000 3` — угадай грань 1–6\n"
+    "┃ 🎲 `куб 1000 больше 4` — больше/меньше\n"
+    "┃ 🎡 `рул 1000 к` — рулетка (`к`/`ч`/`з`/0–36)\n"
+    "┃ 📜 `лог` — лента 10 выпадений рулетки\n"
+    "┃ 🎰 `слот 1000` — автоматы 3×3 (до x10)\n"
+    "┗━━━━━━━━━━━━━━━━━━━━━━━"
 )
 
 async def check_bet(m: Message, bet: int):
@@ -357,10 +365,29 @@ async def cmd_admin_luck(m: Message):
 
 
 # ---------------- меню ----------------
+# ---------------- меню ----------------
+ADMIN_WAIT_RULES: set[int] = set()
+
+@dp.message(lambda m: m.from_user and m.from_user.id in ADMIN_WAIT_RULES and bool(m.text))
+async def adm_save_rules(m: Message):
+    uid = m.from_user.id
+    txt = m.text.strip()
+    if txt.lower() == "отмена":
+        ADMIN_WAIT_RULES.discard(uid)
+        return await m.answer("❌ Изменение правил отменено.", reply_markup=get_main_kb(uid))
+    if txt.lower() == "сброс":
+        set_setting("menu_text", MENU)
+        ADMIN_WAIT_RULES.discard(uid)
+        return await m.answer("✅ Правила сброшены к стандартным!", reply_markup=get_main_kb(uid))
+
+    set_setting("menu_text", m.text)
+    ADMIN_WAIT_RULES.discard(uid)
+    await m.answer("✅ Новые правила сохранены и уже отображаются игрокам!", reply_markup=get_main_kb(uid))
+
 @dp.message(Command("start", "menu", "help"))
-@dp.message(F.text.lower().in_({"меню", "📋 меню", "помощь"}))
+@dp.message(F.text.lower().in_({"меню", "📋 меню", "помощь", "правила"}))
 async def cmd_start(m: Message):
-    await m.answer(MENU, reply_markup=get_main_kb(m.from_user.id))
+    await m.answer(get_setting("menu_text", MENU), reply_markup=get_main_kb(m.from_user.id))
 
 @dp.message(Command("balance", "bal", "баланс"))
 @dp.message(F.text.lower().in_({"б", "баланс", "💵 баланс"}))
@@ -369,11 +396,16 @@ async def cmd_bal(m: Message):
     luck = get_luck(m.chat.id, m.from_user.id)
     _, sent_today, unlimited = get_transfer_info(m.chat.id, m.from_user.id)
     if is_admin(m.from_user.id) or unlimited == 1:
-        lim_text = "♾️ безлимит"
+        lim_text = "♾️ Безлимит"
     else:
-        lim_text = f"{max(0, DAILY_TRANSFER_LIMIT - sent_today)} / {DAILY_TRANSFER_LIMIT} 💵"
+        lim_text = f"{fmt_num(max(0, DAILY_TRANSFER_LIMIT - sent_today))} / {fmt_num(DAILY_TRANSFER_LIMIT)} 💵"
     await m.answer(
-        f"💵 Твой баланс: {bal}\n🍀 Удача: x{fmt_luck(luck)}\n💸 Лимит переводов сегодня: {lim_text}",
+        f"💳 𝗣𝗥𝗢𝗙𝗜𝗟𝗘 · {m.from_user.first_name}\n"
+        f"┏━━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"┃ 💵 Баланс: {fmt_num(bal)} 💵\n"
+        f"┃ 🍀 Удача: x{fmt_luck(luck)}\n"
+        f"┃ 💸 Лимит сегодня: {lim_text}\n"
+        f"┗━━━━━━━━━━━━━━━━━━━━━━━",
         reply_markup=get_main_kb(m.from_user.id),
     )
 
@@ -382,9 +414,20 @@ async def cmd_bal(m: Message):
 async def cmd_bonus(m: Message):
     got = claim_bonus(m.chat.id, m.from_user.id)
     if got is None:
-        await m.answer("Бонус уже получен сегодня. Приходи завтра 😼", reply_markup=get_main_kb(m.from_user.id))
+        await m.answer(
+            "⏳ Ежедневный бонус уже забран!\nВозвращайся завтра за новой наградой 😼",
+            reply_markup=get_main_kb(m.from_user.id),
+        )
     else:
-        await m.answer(f"🎁 +{got} 💵\nБаланс: {row(m.chat.id, m.from_user.id)[0]}", reply_markup=get_main_kb(m.from_user.id))
+        bal = row(m.chat.id, m.from_user.id)[0]
+        await m.answer(
+            f"🎁 𝗗𝗔𝗜𝗟𝗬 𝗕𝗢𝗡𝗨𝗦\n"
+            f"┏━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"┃ ✨ Начислено: +{fmt_num(got)} 💵\n"
+            f"┃ 💵 Текущий баланс: {fmt_num(bal)} 💵\n"
+            f"┗━━━━━━━━━━━━━━━━━━━━━━━",
+            reply_markup=get_main_kb(m.from_user.id),
+        )
 
 def luck_shop_kb(uid: int, can_buy: bool) -> InlineKeyboardMarkup:
     if not can_buy:
@@ -397,23 +440,32 @@ def luck_shop_text(chat: int, uid: int) -> tuple[str, bool]:
     bal = row(chat, uid)[0]
     cur = get_luck(chat, uid)
     next_luck, price = get_luck_upgrade_info(cur)
+    filled = min(10, int(cur))
+    bar = "🟩" * filled + "⬜" * (10 - filled)
     if next_luck is None:
         return (
-            f"🍀 Твоя удача: x{fmt_luck(cur)} (МАКСИМУМ)\n"
-            f"💵 Баланс: {bal}",
+            f"🍀 𝗟𝗨𝗖𝗞 𝗦𝗛𝗢𝗣 · МАКСИМУМ\n"
+            f"┏━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"┃ ⚡ Уровень: x{fmt_luck(cur)} (MAX)\n"
+            f"┃ {bar}\n"
+            f"┃ 💵 Баланс: {fmt_num(bal)} 💵\n"
+            f"┗━━━━━━━━━━━━━━━━━━━━━━━",
             False,
         )
     return (
-        f"🍀 Прокачка удачи\n\n"
-        f"• Текущая удача: x{fmt_luck(cur)}\n"
-        f"• Следующий уровень: x{fmt_luck(next_luck)} (+0.2)\n"
-        f"• Цена улучшения: {price:,} 💵\n"
-        f"• Твой баланс: {bal:,} 💵".replace(",", " "),
+        f"🍀 𝗟𝗨𝗖𝗞 𝗦𝗛𝗢𝗣 · ПРОКАЧКА УДАЧИ\n"
+        f"┏━━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"┃ ⚡ Текущая: x{fmt_luck(cur)}  ➔  x{fmt_luck(next_luck)}\n"
+        f"┃ {bar}\n"
+        f"┃ 🏷 Цена улучшения: {fmt_num(price)} 💵\n"
+        f"┃ 💵 Твой баланс: {fmt_num(bal)} 💵\n"
+        f"┗━━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"💡 Удача умножает выигрыш и спасает от проигрыша!",
         True,
     )
 
 @dp.message(Command("luck", "удача"))
-@dp.message(F.text.lower().in_({"🍀 удача", "купить удачу", "улучшить удачу"}))
+@dp.message(F.text.lower().in_({"удача", "🍀 удача", "купить удачу", "улучшить удачу"}))
 async def cmd_luck_shop(m: Message):
     text, can_buy = luck_shop_text(m.chat.id, m.from_user.id)
     await m.answer(text, reply_markup=luck_shop_kb(m.from_user.id, can_buy))
@@ -432,7 +484,7 @@ async def cb_buy_luck(c: CallbackQuery):
 
     bal = row(chat, uid)[0]
     if bal < price:
-        return await c.answer(f"Не хватает 💵! Нужно {price}, у тебя {bal}.", show_alert=True)
+        return await c.answer(f"Не хватает 💵! Нужно {fmt_num(price)}, у тебя {fmt_num(bal)}.", show_alert=True)
 
     setbal(chat, uid, bal - price)
     set_luck(chat, uid, next_luck)
@@ -441,22 +493,24 @@ async def cb_buy_luck(c: CallbackQuery):
     text, can_buy = luck_shop_text(chat, uid)
     await c.message.edit_text(text, reply_markup=luck_shop_kb(uid, can_buy))
 
-
 @dp.message(Command("top", "топ"))
 @dp.message(F.text.lower().in_({"топ", "🏆 топ"}))
 async def cmd_top(m: Message):
     r = db.execute("SELECT uid, bal FROM users WHERE chat=? ORDER BY bal DESC LIMIT 5",
                    (m.chat.id,)).fetchall()
     if not r:
-        return await m.answer("Пока пусто. Сыграй первым!")
-    lines = []
-    for i, (uid, bal) in enumerate(r, 1):
+        return await m.answer("🏆 Рейтинг пока пуст. Сделай первую ставку!")
+    medals = ["🥇", "🥈", "🥉", "4️⃣", "5️⃣"]
+    lines = ["🏆 𝗧𝗢𝗣 𝗥𝗜𝗖𝗛 · БОГАЧИ ЧАТА", "┏━━━━━━━━━━━━━━━━━━━━━━━"]
+    for i, (uid, bal) in enumerate(r):
         try:
-            name = (await bot.get_chat_member(m.chat.id, uid)).user.first_name or "?"
+            name = (await bot.get_chat_member(m.chat.id, uid)).user.first_name or "Игрок"
         except Exception:
-            name = "?"
-        lines.append(f"{i}. {name} — {bal} 💵")
-    await m.answer("🏆 Топ чата:\n" + "\n".join(lines))
+            name = "Игрок"
+        lines.append(f"┃ {medals[i]} {name} — {fmt_num(bal)} 💵")
+    lines.append("┗━━━━━━━━━━━━━━━━━━━━━━━")
+    await m.answer("\n".join(lines))
+
 # ---------------- МИНЫ ----------------
 # ---------------- МИНЫ ----------------
 def mines_kb(gid, g):
@@ -473,7 +527,7 @@ def mines_kb(gid, g):
             line.append(InlineKeyboardButton(text=t, callback_data=f"mn|{gid}|{i}"))
         kb.append(line)
     potential = int(g["bet"] * g["mult"] * luck)
-    kb.append([InlineKeyboardButton(text=f"💰 Забрать {potential}",
+    kb.append([InlineKeyboardButton(text=f"💰 Забрать {fmt_num(potential)} 💵",
                                     callback_data=f"mnc|{gid}")])
     return InlineKeyboardMarkup(inline_keyboard=kb)
 
@@ -488,8 +542,16 @@ async def cmd_mines(m: Message):
                    board=board, opened=set(), mult=1.0)
     g = GAMES[gid]
     spend(m, bet)
-    await m.answer("💣 Мины: 3 бомбы на поле 25.\nМножитель x1.00",
-                   reply_markup=mines_kb(gid, g))
+    luck = get_luck(m.chat.id, m.from_user.id)
+    potential = int(bet * 1.0 * luck)
+    await m.answer(
+        f"💣 𝗠𝗜𝗡𝗘𝗦 · ПОЛЕ 5×5 (3 бомбы)\n"
+        f"┏━━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"┃ 💵 Ставка: {fmt_num(bet)} 💵\n"
+        f"┃ 📈 Множитель: x1.00  ·  Приз: {fmt_num(potential)} 💵\n"
+        f"┗━━━━━━━━━━━━━━━━━━━━━━━",
+        reply_markup=mines_kb(gid, g),
+    )
 
 @dp.callback_query(F.data.startswith("mn|"))
 async def cb_mines(c: CallbackQuery):
@@ -501,7 +563,7 @@ async def cb_mines(c: CallbackQuery):
     if g["uid"] != c.from_user.id:
         return await c.answer("Это не твоя игра ❌", show_alert=True)
     if idx in g["opened"]:
-        return await c.answer("Уже открыто.")
+        return await c.answer("Эта клетка уже открыта.")
 
     luck = get_luck(g["chat"], g["uid"])
     if g["board"][idx] == -1 and luck > 1.0:
@@ -542,120 +604,31 @@ async def cb_mines(c: CallbackQuery):
             grid.append(row_str)
 
         return await c.message.edit_text(
-            "💥 БА-БАХ! Ты подорвался на мине!\n\n"
-            + "\n".join(grid)
-            + f"\n\nСтавка {g['bet']} 💵 сгорела."
+            f"💥 𝗠𝗜𝗡𝗘𝗦 · ВЗРЫВ!\n"
+            f"┏━━━━━━━━━━━━━━━━━━━━━━━\n"
+            + "\n".join(f"┃ {line}" for line in grid)
+            + f"\n┗━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"❌ Ставка {fmt_num(g['bet'])} 💵 сгорела."
         )
 
     g["mult"] *= 1.35
     if len(g["opened"]) == 22:
         amount = win(g, g["mult"])
         GAMES.pop(gid, None)
-        return await c.message.edit_text(f"🎉 Все клетки чистые! Забрал {win_text(g['chat'], g['uid'], amount)}")
-
-    potential = int(g["bet"] * g["mult"] * luck)
-    await c.message.edit_text(
-        f"💣 Мины · множитель x{g['mult']:.2f} · забрать {potential}",
-        reply_markup=mines_kb(gid, g),
-    )
-    await c.answer()
-def mines_kb(gid, g):
-    kb = []
-    luck = get_luck(g["chat"], g["uid"])
-    for r in range(5):
-        line = []
-        for c in range(5):
-            i = r * 5 + c
-            if i in g["opened"]:
-                t = "💣" if g["board"][i] == -1 else "🟩"
-            else:
-                t = "⬜"
-            line.append(InlineKeyboardButton(text=t, callback_data=f"mn|{gid}|{i}"))
-        kb.append(line)
-    potential = int(g["bet"] * g["mult"] * luck)
-    kb.append([InlineKeyboardButton(text=f"💰 Забрать {potential}",
-                                    callback_data=f"mnc|{gid}")])
-    return InlineKeyboardMarkup(inline_keyboard=kb)
-
-@dp.message(F.text.regexp(r"(?i)^мины\s+(\d+)$"))
-async def cmd_mines(m: Message):
-    bet = int(m.text.split()[1])
-    if not await check_bet(m, bet):
-        return
-    board = [-1] * 3 + [0] * 22
-    random.shuffle(board)
-    gid = new_game(m.chat.id, m.from_user.id, "mines", bet,
-                   board=board, opened=set(), mult=1.0)
-    g = GAMES[gid]
-    spend(m, bet)
-    await m.answer("💣 Мины: 3 бомбы на поле 25.\nМножитель x1.00",
-                   reply_markup=mines_kb(gid, g))
-
-@dp.callback_query(F.data.startswith("mn|"))
-async def cb_mines(c: CallbackQuery):
-    parts = c.data.split("|")
-    gid, idx = parts[1], int(parts[2])
-    g = GAMES.get(gid)
-    if not g:
-        return await c.answer("Игра устарела, начни новую ⏳", show_alert=True)
-    if g["uid"] != c.from_user.id:
-        return await c.answer("Это не твоя игра ❌", show_alert=True)
-    if idx in g["opened"]:
-        return await c.answer("Уже открыто.")
-
-    luck = get_luck(g["chat"], g["uid"])
-    if g["board"][idx] == -1 and luck > 1.0:
-        save_chance = 0.97 if luck >= 100 else min(0.85, (luck - 1.0) * 0.095)
-        if random.random() < save_chance:
-            safe_cells = [i for i in range(25) if i not in g["opened"] and g["board"][i] == 0]
-            if safe_cells:
-                swap = random.choice(safe_cells)
-                g["board"][idx], g["board"][swap] = 0, -1
-
-    g["opened"].add(idx)
-
-    if g["board"][idx] == -1:
-        lose(g)
-        GAMES.pop(gid, None)
-        await c.answer("💣 Ой-ой...")
-        await c.message.edit_text("💣 Фитиль горит... 3... 2... 1...")
-        boom_msg = await c.message.answer("💥")
-        await asyncio.sleep(2.2)
-        try:
-            await boom_msg.delete()
-        except Exception:
-            pass
-
-        grid = []
-        for r in range(5):
-            row_str = ""
-            for col in range(5):
-                cell = r * 5 + col
-                if cell == idx:
-                    row_str += "💥"
-                elif g["board"][cell] == -1:
-                    row_str += "💣"
-                elif cell in g["opened"]:
-                    row_str += "🟩"
-                else:
-                    row_str += "⬜"
-            grid.append(row_str)
-
         return await c.message.edit_text(
-            "💥 БА-БАХ! Ты подорвался на мине!\n\n"
-            + "\n".join(grid)
-            + f"\n\nСтавка {g['bet']} 💵 сгорела."
+            f"🎉 𝗠𝗜𝗡𝗘𝗦 · ВСЕ КЛЕТКИ ЧИСТЫЕ!\n"
+            f"┏━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"┃ 🏆 Выигрыш: {win_text(g['chat'], g['uid'], amount)}\n"
+            f"┗━━━━━━━━━━━━━━━━━━━━━━━"
         )
-
-    g["mult"] *= 1.35
-    if len(g["opened"]) == 22:
-        amount = win(g, g["mult"])
-        GAMES.pop(gid, None)
-        return await c.message.edit_text(f"🎉 Все клетки чистые! Забрал {win_text(g['chat'], g['uid'], amount)}")
 
     potential = int(g["bet"] * g["mult"] * luck)
     await c.message.edit_text(
-        f"💣 Мины · множитель x{g['mult']:.2f} · забрать {potential}",
+        f"💣 𝗠𝗜𝗡𝗘𝗦 · ПОЛЕ 5×5 (3 бомбы)\n"
+        f"┏━━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"┃ 💵 Ставка: {fmt_num(g['bet'])} 💵\n"
+        f"┃ 📈 Множитель: x{g['mult']:.2f}  ·  Приз: {fmt_num(potential)} 💵\n"
+        f"┗━━━━━━━━━━━━━━━━━━━━━━━",
         reply_markup=mines_kb(gid, g),
     )
     await c.answer()
@@ -670,33 +643,27 @@ async def cb_mines_cash(c: CallbackQuery):
         return await c.answer("Это не твоя игра ❌", show_alert=True)
     amount = win(g, g["mult"])
     GAMES.pop(gid, None)
-    await c.message.edit_text(f"💰 Забрал {win_text(g['chat'], g['uid'], amount)}")
+    await c.message.edit_text(
+        f"💰 𝗠𝗜𝗡𝗘𝗦 · ВЫИГРЫШ ЗАБРАН!\n"
+        f"┏━━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"┃ 📈 Финальный множитель: x{g['mult']:.2f}\n"
+        f"┃ 💵 Забрал: {win_text(g['chat'], g['uid'], amount)}\n"
+        f"┗━━━━━━━━━━━━━━━━━━━━━━━"
+    )
     await c.answer()
 
 
-@dp.callback_query(F.data.startswith("mnc|"))
-async def cb_mines_cash(c: CallbackQuery):
-    gid = c.data.split("|")[1]
-    g = GAMES.get(gid)
-    if not g:
-        return await c.answer("Игра устарела ⏳", show_alert=True)
-    if g["uid"] != c.from_user.id:
-        return await c.answer("Это не твоя игра ❌", show_alert=True)
-    amount = win(g, g["mult"])
-    GAMES.pop(gid, None)
-    await c.message.edit_text(f"💰 Забрал {win_text(g['chat'], g['uid'], amount)}")
-    await c.answer()
-
+# ---------------- ДЖОКЕР ----------------
 # ---------------- ДЖОКЕР ----------------
 def joker_kb(gid, g):
     kb = []
     luck = get_luck(g["chat"], g["uid"])
     for r in range(3):
         done = r in g["rows_open"]
-        t = "✅" if done else "❓ Открыть ряд"
+        t = f"✅ Ряд {r + 1} · Джокер" if done else f"❓ Открыть ряд {r + 1}"
         kb.append([InlineKeyboardButton(text=t, callback_data=f"jk|{gid}|{r}")])
     potential = int(g["bet"] * g["mult"] * luck)
-    kb.append([InlineKeyboardButton(text=f"💰 Забрать {potential}",
+    kb.append([InlineKeyboardButton(text=f"💰 Забрать {fmt_num(potential)} 💵",
                                     callback_data=f"jkc|{gid}")])
     return InlineKeyboardMarkup(inline_keyboard=kb)
 
@@ -717,9 +684,17 @@ async def cmd_joker(m: Message):
                    rows=rows, rows_open=set(), mult=1.0, joker_rows=joker_rows)
     g = GAMES[gid]
     spend(m, bet)
-    await m.answer("🃏 Джокер: в каждом ряду один джокер и четыре черепа.\n"
-                   "Открывай ряды, множитель растёт.",
-                   reply_markup=joker_kb(gid, g))
+    luck = get_luck(m.chat.id, m.from_user.id)
+    potential = int(bet * 1.0 * luck)
+    await m.answer(
+        f"🃏 𝗝𝗢𝗞𝗘𝗥 · НАЙДИ ДЖОКЕРА\n"
+        f"┏━━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"┃ 💵 Ставка: {fmt_num(bet)} 💵\n"
+        f"┃ 📈 Множитель: x1.00  ·  Приз: {fmt_num(potential)} 💵\n"
+        f"┗━━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"Выбирай ряд — каждый верный шаг удваивает приз!",
+        reply_markup=joker_kb(gid, g),
+    )
 
 @dp.callback_query(F.data.startswith("jk|"))
 async def cb_joker(c: CallbackQuery):
@@ -756,21 +731,29 @@ async def cb_joker(c: CallbackQuery):
 
         board_lines = []
         for idx_row in range(3):
-            mark = "🃏" if idx_row in g["joker_rows"] else "💀"
-            board_lines.append(f"Ряд {idx_row + 1}: {mark}")
+            mark = "🃏 Джокер" if idx_row in g["joker_rows"] else "💀 Череп"
+            hit = " ⬅️" if idx_row == r else ""
+            board_lines.append(f"┃ Ряд {idx_row + 1}: {mark}{hit}")
 
         return await c.message.edit_text(
-            "💀 Ты проиграл! Попался череп.\n\n"
+            f"💀 𝗝𝗢𝗞𝗘𝗥 · ПОПАЛСЯ ЧЕРЕП!\n"
+            f"┏━━━━━━━━━━━━━━━━━━━━━━━\n"
             + "\n".join(board_lines)
-            + f"\n\nСтавка {g['bet']} 💵 сгорела."
+            + f"\n┗━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"❌ Ты проиграл! Ставка {fmt_num(g['bet'])} 💵 сгорела."
         )
 
+    potential = int(g["bet"] * g["mult"] * luck)
     await c.message.edit_text(
-        f"🃏 Джокер найден! Множитель x{g['mult']:.2f}",
+        f"🃏 𝗝𝗢𝗞𝗘𝗥 · ДЖОКЕР НАЙДЕН!\n"
+        f"┏━━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"┃ 💵 Ставка: {fmt_num(g['bet'])} 💵\n"
+        f"┃ 📈 Множитель: x{g['mult']:.2f}  ·  Приз: {fmt_num(potential)} 💵\n"
+        f"┗━━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"Рискнёшь открыть ещё ряд или заберёшь выигрыш?",
         reply_markup=joker_kb(gid, g),
     )
     await c.answer()
-
 
 @dp.callback_query(F.data.startswith("jkc|"))
 async def cb_joker_cash(c: CallbackQuery):
@@ -782,8 +765,15 @@ async def cb_joker_cash(c: CallbackQuery):
         return await c.answer("Это не твоя игра ❌", show_alert=True)
     amount = win(g, g["mult"])
     GAMES.pop(gid, None)
-    await c.message.edit_text(f"💰 Забрал {win_text(g['chat'], g['uid'], amount)}")
+    await c.message.edit_text(
+        f"💰 𝗝𝗢𝗞𝗘𝗥 · ВЫИГРЫШ ЗАБРАН!\n"
+        f"┏━━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"┃ 📈 Финальный множитель: x{g['mult']:.2f}\n"
+        f"┃ 💵 Забрал: {win_text(g['chat'], g['uid'], amount)}\n"
+        f"┗━━━━━━━━━━━━━━━━━━━━━━━"
+    )
     await c.answer()
+
 
 # ---------------- КАРТЫ: 21 и БЛЭКДЖЕК ----------------
 
