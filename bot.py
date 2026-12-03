@@ -29,13 +29,24 @@ def is_admin(uid: int) -> bool:
     return ADMIN_ID != 0 and uid == ADMIN_ID
 
 # ------------------- база -------------------
-DATABASE_URL = os.environ["DATABASE_URL"]
+import time
+
+DATABASE_URL = os.environ["DATABASE_URL"].strip()
 
 class PGWrapper:
     def __init__(self, url: str):
         self.url = url
-        self.conn = psycopg2.connect(self.url)
-        self.conn.autocommit = True
+        self.conn = None
+        for attempt in range(5):
+            try:
+                self.conn = psycopg2.connect(self.url, connect_timeout=15)
+                self.conn.autocommit = True
+                break
+            except Exception as e:
+                logging.warning(f"Ожидание пробуждения БД Neon (попытка {attempt + 1}/5): {e}")
+                if attempt == 4:
+                    raise
+                time.sleep(3)
 
     def execute(self, sql: str, params: tuple = ()):
         pg_sql = sql.replace("?", "%s")
@@ -54,7 +65,7 @@ class PGWrapper:
             cur.execute(pg_sql, params)
             return cur
         except psycopg2.OperationalError:
-            self.conn = psycopg2.connect(self.url)
+            self.conn = psycopg2.connect(self.url, connect_timeout=15)
             self.conn.autocommit = True
             cur = self.conn.cursor()
             cur.execute(pg_sql, params)
@@ -162,7 +173,7 @@ def claim_bonus(chat, uid):
     db.execute("INSERT OR REPLACE INTO users VALUES(?,?,?,?)", (GLOBAL_CHAT, uid, bal + amount, today))
     return amount
 
-# ---------------- быстрое меню на / ----------------
+# ------------------- быстрое меню на / -------------------
 async def setup_bot_commands():
     commands = [
         BotCommand(command="start", description="📋 Главное меню и список игр"),
