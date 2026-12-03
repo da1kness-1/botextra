@@ -1351,7 +1351,7 @@ def render_crash_end(lobby: dict, crash_at: float, max_reached: bool = False) ->
     header = "🔥 <b>CRASH · МАКСИМУМ x100.00!</b>" if max_reached else f"💥 <b>CRASH · ВЗРЫВ НА x{crash_at:.2f}!</b>"
     return f"{header}\n<blockquote>" + "\n".join(lines) + "</blockquote>"
 
-@dp.message(F.text.regexp(r"(?i)^(?:ставка|ст)\s+([\d\s.,]+)$"))
+@dp.message(lambda m: m.text and m.text.strip().lower().startswith(("ставка ", "ст ")))
 async def cmd_crash_join(m: Message):
     try:
         chat_id = m.chat.id
@@ -1365,7 +1365,10 @@ async def cmd_crash_join(m: Message):
         if uid in lobby["players"]:
             return await m.reply("⚠️ Ты уже в игре! Жди взлёта ракеты.")
 
-        raw_bet = "".join(ch for ch in m.text.split(maxsplit=1)[1] if ch.isdigit())
+        parts = m.text.strip().split(maxsplit=1)
+        if len(parts) < 2:
+            return
+        raw_bet = "".join(ch for ch in parts[1] if ch.isdigit())
         if not raw_bet:
             return
         bet = int(raw_bet)
@@ -1392,8 +1395,7 @@ async def cmd_crash_join(m: Message):
                 pass
     except Exception as e:
         await m.reply(f"⚠️ Ошибка при ставке: {e}")
-
-@dp.message(F.text.lower().in_({"краш", "краж", "/crash"}))
+@dp.message(lambda m: m.text and m.text.strip().lower() in {"краш", "краж", "/crash"})
 async def cmd_crash_multi(m: Message):
     chat_id = m.chat.id
     if chat_id in CRASH_LOBBIES:
@@ -1407,7 +1409,7 @@ async def cmd_crash_multi(m: Message):
         "state": "waiting",
         "sec_left": 30,
         "players": {},
-        "cur_mult": 1.0,
+        "cur_mult": 1.00,
         "crash_at": gen_crash_point(),
         "msg": None,
     }
@@ -1445,18 +1447,14 @@ async def cmd_crash_multi(m: Message):
     ])
 
     try:
-        await msg.edit_text(render_crash_flight(lobby, 1.0), reply_markup=kb, parse_mode="HTML")
+        await msg.edit_text(render_crash_flight(lobby, 1.00), reply_markup=kb, parse_mode="HTML")
     except Exception:
         pass
 
-    steps = [
-        1.15, 1.30, 1.50, 1.75, 2.00, 2.35, 2.75, 3.20, 3.80, 4.50,
-        5.50, 6.80, 8.50, 10.5, 13.0, 16.5, 21.0, 27.0, 35.0, 45.0,
-        60.0, 80.0, 100.0
-    ]
-
-    for nxt in steps:
-        await asyncio.sleep(1.4)
+    # Плавный разгон с шагами до 0.01x и безопасной частотой обновлений для Telegram API
+    cur = 1.00
+    while cur < 100.00:
+        await asyncio.sleep(1.1)
         if CRASH_LOBBIES.get(chat_id) is not lobby:
             return
 
@@ -1468,6 +1466,20 @@ async def cmd_crash_multi(m: Message):
                 pass
             return
 
+        # Ускоряем шаг по мере роста высоты, сохраняя сотые доли (0.01x)
+        if cur < 1.50:
+            step = round(random.uniform(0.03, 0.06), 2)
+        elif cur < 3.00:
+            step = round(random.uniform(0.08, 0.16), 2)
+        elif cur < 10.00:
+            step = round(random.uniform(0.35, 0.75), 2)
+        elif cur < 30.00:
+            step = round(random.uniform(1.40, 2.80), 2)
+        else:
+            step = round(random.uniform(5.00, 12.00), 2)
+
+        nxt = round(min(100.00, cur + step), 2)
+
         if crash_at <= nxt:
             CRASH_LOBBIES.pop(chat_id, None)
             try:
@@ -1476,6 +1488,7 @@ async def cmd_crash_multi(m: Message):
                 pass
             return
 
+        cur = nxt
         lobby["cur_mult"] = nxt
         try:
             await msg.edit_text(render_crash_flight(lobby, nxt), reply_markup=kb, parse_mode="HTML")
