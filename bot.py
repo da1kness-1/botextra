@@ -447,7 +447,7 @@ async def adm_save_rules(m: Message):
 @dp.message(Command("start", "menu", "help"))
 @dp.message(F.text.lower().in_({"меню", "📋 меню", "помощь", "правила"}))
 async def cmd_start(m: Message):
-    await m.answer(get_setting("menu_text", MENU), reply_markup=get_main_kb(m.from_user.id), parse_mode="HTML")
+    await m.answer(MENU, reply_markup=get_main_kb(m.from_user.id), parse_mode="HTML")
 
 @dp.message(Command("balance", "bal", "баланс"))
 @dp.message(F.text.lower().in_({"б", "баланс", "💵 баланс"}))
@@ -471,7 +471,7 @@ async def cmd_bal(m: Message):
         parse_mode="HTML",
     )
 
-@dp.message(F.text.regexp(r"(?i)^перевод\s+(\d+)$"))
+@dp.message(F.text.regexp(r"(?i)^перевод\s+([\d\s.,]+)$"))
 async def cmd_transfer(m: Message):
     if not m.reply_to_message or m.reply_to_message.from_user.is_bot:
         return await m.answer("❌ Ответь (Reply) на сообщение игрока, которому хочешь перевести монеты.")
@@ -479,7 +479,10 @@ async def cmd_transfer(m: Message):
     if target.id == m.from_user.id:
         return await m.answer("❌ Нельзя переводить самому себе.")
 
-    amount = int(m.text.split()[1])
+    raw_amt = "".join(ch for ch in m.text.split(maxsplit=1)[1] if ch.isdigit())
+    if not raw_amt:
+        return
+    amount = int(raw_amt)
     if amount <= 0:
         return await m.answer("❌ Сумма перевода должна быть больше нуля.")
 
