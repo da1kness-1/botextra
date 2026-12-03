@@ -2,3 +2,4 @@ aiogram
 aiohttp
 pydantic
 pydantic-core
+psycopg2-binary
