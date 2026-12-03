@@ -1395,29 +1395,8 @@ async def cmd_crash_join(m: Message):
                 pass
     except Exception as e:
         await m.reply(f"⚠️ Ошибка при ставке: {e}")
-@dp.message(lambda m: m.text and m.text.strip().lower() in {"краш", "краж", "/crash"})
-async def cmd_crash_multi(m: Message):
-    chat_id = m.chat.id
-    if chat_id in CRASH_LOBBIES:
-        lobby = CRASH_LOBBIES[chat_id]
-        if lobby["state"] == "waiting":
-            return await m.answer("⏳ Набор уже идёт! Пиши <code>ставка [сумма]</code> или жми кнопки выше.", parse_mode="HTML")
-        return await m.answer("🚀 Ракета уже в полёте! Дождись окончания текущего раунда.")
-
-    lobby = {
-        "chat": chat_id,
-        "state": "waiting",
-        "sec_left": 30,
-        "players": {},
-        "cur_mult": 1.00,
-        "crash_at": gen_crash_point(),
-        "msg": None,
-    }
-    CRASH_LOBBIES[chat_id] = lobby
-
-    msg = await m.answer(render_crash_lobby(lobby, 30), reply_markup=crash_lobby_kb(chat_id), parse_mode="HTML")
-    lobby["msg"] = msg
-
+async def _run_crash_round(chat_id: int, lobby: dict):
+    msg = lobby["msg"]
     for sec in range(25, 0, -5):
         await asyncio.sleep(5)
         if CRASH_LOBBIES.get(chat_id) is not lobby:
@@ -1451,7 +1430,6 @@ async def cmd_crash_multi(m: Message):
     except Exception:
         pass
 
-    # Плавный разгон с шагами до 0.01x и безопасной частотой обновлений для Telegram API
     cur = 1.00
     while cur < 100.00:
         await asyncio.sleep(1.1)
@@ -1466,7 +1444,6 @@ async def cmd_crash_multi(m: Message):
                 pass
             return
 
-        # Ускоряем шаг по мере роста высоты, сохраняя сотые доли (0.01x)
         if cur < 1.50:
             step = round(random.uniform(0.03, 0.06), 2)
         elif cur < 3.00:
@@ -1507,6 +1484,31 @@ async def cmd_crash_multi(m: Message):
         await msg.edit_text(render_crash_end(lobby, 100.0, max_reached=True), parse_mode="HTML")
     except Exception:
         pass
+
+@dp.message(lambda m: m.text and m.text.strip().lower() in {"краш", "краж", "/crash"})
+async def cmd_crash_multi(m: Message):
+    chat_id = m.chat.id
+    if chat_id in CRASH_LOBBIES:
+        lobby = CRASH_LOBBIES[chat_id]
+        if lobby["state"] == "waiting":
+            return await m.answer("⏳ Набор уже идёт! Пиши <code>ставка [сумма]</code> или жми кнопки выше.", parse_mode="HTML")
+        return await m.answer("🚀 Ракета уже в полёте! Дождись окончания текущего раунда.")
+
+    lobby = {
+        "chat": chat_id,
+        "state": "waiting",
+        "sec_left": 30,
+        "players": {},
+        "cur_mult": 1.00,
+        "crash_at": gen_crash_point(),
+        "msg": None,
+    }
+    CRASH_LOBBIES[chat_id] = lobby
+
+    msg = await m.answer(render_crash_lobby(lobby, 30), reply_markup=crash_lobby_kb(chat_id), parse_mode="HTML")
+    lobby["msg"] = msg
+
+    asyncio.create_task(_run_crash_round(chat_id, lobby))
 
 @dp.callback_query(F.data.startswith("crj|"))
 async def cb_crash_quick_join(c: CallbackQuery):
