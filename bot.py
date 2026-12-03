@@ -194,10 +194,6 @@ def admin_inline_kb() -> InlineKeyboardMarkup:
         ],
         [
             InlineKeyboardButton(text="🍀 x1 (обычная)", callback_data="adm|luck|1"),
-            InlineKeyboardButton(text="🍀 x2", callback_data="adm|luck|2"),
-            InlineKeyboardButton(text="🍀 x5", callback_data="adm|luck|5"),
-        ],
-        [
             InlineKeyboardButton(text="🍀 x10", callback_data="adm|luck|10"),
             InlineKeyboardButton(text="🍀 x100", callback_data="adm|luck|100"),
         ],
