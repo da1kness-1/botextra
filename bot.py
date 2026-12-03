@@ -162,17 +162,6 @@ def claim_bonus(chat, uid):
     db.execute("INSERT OR REPLACE INTO users VALUES(?,?,?,?)", (GLOBAL_CHAT, uid, bal + amount, today))
     return amount
 
-# ------------------- быстрое меню на / -------------------
-async def setup_bot_commands():
-    commands = [
-        BotCommand(command="start", description="📋 Главное меню и список игр"),
-        BotCommand(command="balance", description="💵 Проверить баланс, удачу и лимит"),
-        BotCommand(command="bonus", description="🎁 Забрать ежедневный бонус"),
-        BotCommand(command="top", description="🏆 Топ богачей чата"),
-        BotCommand(command="help", description="ℹ️ Правила и команды"),
-    ]
-    await bot.set_my_commands(commands)
-
 # ---------------- быстрое меню на / ----------------
 async def setup_bot_commands():
     commands = [
