@@ -1352,6 +1352,7 @@ async def cmd_crash_multi(m: Message):
     lobby = {
         "chat": chat_id,
         "state": "waiting",
+        "sec_left": 30,
         "players": {},  # uid -> {"name": str, "bet": int, "cashed_mult": float | None, "won_amount": int}
         "cur_mult": 1.0,
         "crash_at": gen_crash_point(),
@@ -1362,11 +1363,11 @@ async def cmd_crash_multi(m: Message):
     msg = await m.answer(render_crash_lobby(lobby, 30), parse_mode="HTML")
     lobby["msg"] = msg
 
-    # Обратный отсчёт 30 секунд (обновляем каждые 5 секунд, чтобы не словить лимит Telegram)
     for sec in range(25, 0, -5):
         await asyncio.sleep(5)
         if CRASH_LOBBIES.get(chat_id) is not lobby:
             return
+        lobby["sec_left"] = sec
         try:
             await msg.edit_text(render_crash_lobby(lobby, sec), parse_mode="HTML")
         except Exception:
@@ -1376,7 +1377,6 @@ async def cmd_crash_multi(m: Message):
     if CRASH_LOBBIES.get(chat_id) is not lobby:
         return
 
-    # Если никто не сделал ставку — отменяем раунд
     if not lobby["players"]:
         CRASH_LOBBIES.pop(chat_id, None)
         try:
@@ -1385,7 +1385,6 @@ async def cmd_crash_multi(m: Message):
             pass
         return
 
-    # Начинаем полёт
     lobby["state"] = "flying"
     crash_at = lobby["crash_at"]
     kb = InlineKeyboardMarkup(inline_keyboard=[
@@ -1408,7 +1407,6 @@ async def cmd_crash_multi(m: Message):
         if CRASH_LOBBIES.get(chat_id) is not lobby:
             return
 
-        # Если все участники уже забрали выигрыш — досрочно завершаем полёт
         if all(p["cashed_mult"] is not None for p in lobby["players"].values()):
             CRASH_LOBBIES.pop(chat_id, None)
             try:
@@ -1417,7 +1415,6 @@ async def cmd_crash_multi(m: Message):
                 pass
             return
 
-        # Проверка на взрыв
         if crash_at <= nxt:
             CRASH_LOBBIES.pop(chat_id, None)
             try:
@@ -1432,7 +1429,6 @@ async def cmd_crash_multi(m: Message):
         except Exception:
             pass
 
-    # Автовывод при достижении x100.00
     CRASH_LOBBIES.pop(chat_id, None)
     for uid, p in lobby["players"].items():
         if p["cashed_mult"] is None:
@@ -1446,18 +1442,23 @@ async def cmd_crash_multi(m: Message):
     except Exception:
         pass
 
-@dp.message(F.text.regexp(r"(?i)^(?:ставка|ст)\s+(\d+)$"))
+@dp.message(F.text.regexp(r"(?i)^(?:ставка|ст)\s+([\d\s.,]+)$"))
 async def cmd_crash_join(m: Message):
     chat_id = m.chat.id
     lobby = CRASH_LOBBIES.get(chat_id)
-    if not lobby or lobby["state"] != "waiting":
-        return
+    if not lobby:
+        return await m.reply("❌ Сейчас нет активного набора в Краш. Напиши <code>краш</code>, чтобы запустить!", parse_mode="HTML")
+    if lobby["state"] != "waiting":
+        return await m.reply("🚀 Ракета уже летит! Дождись следующего раунда.")
 
     uid = m.from_user.id
     if uid in lobby["players"]:
         return await m.reply("⚠️ Ты уже в игре! Жди взлёта ракеты.")
 
-    bet = int(m.text.split()[1])
+    raw_bet = "".join(ch for ch in m.text.split(maxsplit=1)[1] if ch.isdigit())
+    if not raw_bet:
+        return
+    bet = int(raw_bet)
     if not await check_bet(m, bet):
         return
 
@@ -1469,6 +1470,13 @@ async def cmd_crash_join(m: Message):
         "won_amount": 0,
     }
     await m.reply(f"✅ Ставка <b>{fmt_num(bet)} 💵</b> принята в Краш!", parse_mode="HTML")
+
+    # Мгновенно обновляем список участников в сообщении лобби
+    if lobby.get("msg"):
+        try:
+            await lobby["msg"].edit_text(render_crash_lobby(lobby, lobby.get("sec_left", 15)), parse_mode="HTML")
+        except Exception:
+            pass
 
 @dp.callback_query(F.data.startswith("mcrc|"))
 async def cb_crash_multi_cash(c: CallbackQuery):
@@ -1489,7 +1497,6 @@ async def cb_crash_multi_cash(c: CallbackQuery):
     p["cashed_mult"] = mult
     p["won_amount"] = amount
 
-    # Начисляем выигрыш без влияния удачи
     setbal(chat_id, uid, row(chat_id, uid)[0] + amount)
     await c.answer(f"💰 Забрано {fmt_num(amount)} 💵 (x{mult:.2f})!")
 
