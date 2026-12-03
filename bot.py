@@ -184,110 +184,108 @@ async def setup_bot_commands():
     ]
     await bot.set_my_commands(commands)
 
-# ---------------- общие ----------------
+# ------------------- общие -------------------
 GAMES = {}
 
 def get_main_kb(uid: int) -> ReplyKeyboardMarkup:
     rows = [
-        [KeyboardButton(text="💵 Баланс"), KeyboardButton(text="🎁 Бонус"), KeyboardButton(text="🍀 Удача")],
-        [KeyboardButton(text="🏆 Топ"), KeyboardButton(text="📋 Меню")],
+        [KeyboardButton(text="💵 Баланс"), KeyboardButton(text="🎁 Бонус")],
+        [KeyboardButton(text="🍀 Удача"), KeyboardButton(text="🏆 Топ")],
+        [KeyboardButton(text="📋 Меню")],
     ]
     if is_admin(uid):
         rows.append([KeyboardButton(text="👑 Админ")])
-    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True, is_persistent=True)
 
 def admin_inline_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [
-            InlineKeyboardButton(text="➕ +100 000 💵", callback_data="adm|add|100000"),
-            InlineKeyboardButton(text="➕ +1 000 000 💵", callback_data="adm|add|1000000"),
+            InlineKeyboardButton(text="💵 +100 000", callback_data="adm|add|100000"),
+            InlineKeyboardButton(text="💵 +1 000 000", callback_data="adm|add|1000000"),
         ],
         [
-            InlineKeyboardButton(text="🍀 Себе x2", callback_data="adm|luck|2"),
-            InlineKeyboardButton(text="🍀 Себе x5", callback_data="adm|luck|5"),
-            InlineKeyboardButton(text="🍀 Себе x10", callback_data="adm|luck|10"),
-            InlineKeyboardButton(text="🍀 Себе x100", callback_data="adm|luck|100"),
+            InlineKeyboardButton(text="🍀 x1 (обычная)", callback_data="adm|luck|1"),
+            InlineKeyboardButton(text="🍀 x2", callback_data="adm|luck|2"),
+            InlineKeyboardButton(text="🍀 x5", callback_data="adm|luck|5"),
         ],
         [
-            InlineKeyboardButton(text="🍀 Сбросить удачу (x1)", callback_data="adm|luck|1"),
-            InlineKeyboardButton(text="🔄 Обнулить свой баланс", callback_data="adm|zero|0"),
+            InlineKeyboardButton(text="🍀 x10", callback_data="adm|luck|10"),
+            InlineKeyboardButton(text="🍀 x100", callback_data="adm|luck|100"),
         ],
         [
+            InlineKeyboardButton(text="📝 Изменить правила", callback_data="adm|rules|0"),
+        ],
+        [
+            InlineKeyboardButton(text="🗑 Обнулить баланс", callback_data="adm|zero|0"),
             InlineKeyboardButton(text="📊 Статистика", callback_data="adm|stat|0"),
         ],
     ])
 
 MENU = (
-    "⚡ 𝗘𝗫𝗧𝗥𝗔𝗖𝗢𝗜𝗡 · ИГРОВОЙ КЛУБ\n"
-    "┏━━━━━━━━━━━━━━━━━━━━━━━\n"
-    "┃ 💵 `б` — баланс, удача и лимит\n"
-    "┃ 🎁 `бонус` — ежедневный подарок\n"
-    "┃ 🍀 `удача` — прокачка удачи (+0.2)\n"
-    "┃ 💸 `перевод 5000` — ответом игроку\n"
-    "┃ 🏆 `топ` — таблица лидеров чата\n"
-    "┗━━━━━━━━━━━━━━━━━━━━━━━\n\n"
-    "🎮 𝗠𝗜𝗡𝗜-𝗚𝗔𝗠𝗘𝗦 · ИГРЫ\n"
-    "┏━━━━━━━━━━━━━━━━━━━━━━━\n"
-    "┃ 💣 `мины 1000` — поле 5×5 (3 бомбы)\n"
-    "┃ 🃏 `джокер 1000` — найди джокера\n"
-    "┃ 🂡 `21 1000` / `бж 1000` — карты (до x5)\n"
-    "┃ 🎲 `куб 1000 3` — угадай грань 1–6\n"
-    "┃ 🎲 `куб 1000 больше 4` — больше/меньше\n"
-    "┃ 🎡 `рул 1000 к` — рулетка (`к`/`ч`/`з`)\n"
-    "┃ 📜 `лог` — лента 10 выпадений рулетки\n"
-    "┃ 🎰 `казино 1000` — автоматы 3×3 (до x10)\n"
-    "┃ 🚀 `краш` — общий полёт для всех игроков\n"
-
-    "┗━━━━━━━━━━━━━━━━━━━━━━━"
+    "🎰 <b>ИГРОВОЙ КЛУБ · НАВИГАЦИЯ</b>\n\n"
+    "💼 <b>Профиль и экономика</b>\n"
+    "<blockquote>"
+    "💵 <code>б</code> / <code>баланс</code> — профиль и лимит\n"
+    "🎁 <code>бонус</code> — ежедневная награда (до 1 000 000 💵)\n"
+    "🍀 <code>удача</code> — прокачка множителя выигрышей\n"
+    "💸 <code>перевод 5000</code> — отправить игроку (ответом)\n"
+    "🏆 <code>топ</code> · 🌍 <code>топ мира</code> — рейтинги богачей"
+    "</blockquote>\n\n"
+    "🎮 <b>Мини-игры</b>\n"
+    "<blockquote>"
+    "💣 <code>мины 1000 5</code> — сапёр (1–24 мины)\n"
+    "🃏 <code>джокер 1000</code> — найди джокера\n"
+    "🂡 <code>21 1000</code> / <code>бж 1000</code> — карты (до x5)\n"
+    "🎲 <code>куб 1000 3</code> — угадай грань 1–6\n"
+    "🎲 <code>куб 1000 больше 4</code> — больше/меньше\n"
+    "🎡 <code>рул 1000 к</code> — рулетка (<code>к</code> / <code>ч</code> / <code>з</code>)\n"
+    "📜 <code>лог</code> — лента 10 выпадений рулетки\n"
+    "🎰 <code>казино 1000</code> — автоматы 3×3 (до x10)\n"
+    "🚀 <code>краш</code> — общий полёт для всех игроков (до x100)"
+    "</blockquote>"
 )
 
-async def check_bet(m: Message, bet: int):
-    b = row(m.chat.id, m.from_user.id)[0]
-    if bet <= 0:
-        await m.answer("Ставка должна быть больше нуля.")
-        return False
-    if bet > b:
-        await m.answer(f"Не хватает 💵. У тебя {b}.")
-        return False
-    return True
-
-def new_game(chat, uid, gtype, bet, **kw):
-    gid = str(random.randint(100000, 999999))
-    g = {"gid": gid, "chat": chat, "uid": uid, "type": gtype, "bet": bet}
-    g.update(kw)
-    GAMES[gid] = g
+def new_game(chat, uid, kind, bet, **extra):
+    gid = f"{uid}_{random.randint(1000,9999)}"
+    GAMES[gid] = {"chat": chat, "uid": uid, "kind": kind, "bet": bet, **extra}
     return gid
-
-def lose(g):
-    setbal(g["chat"], g["uid"], row(g["chat"], g["uid"])[0])
-
-def win(g, mult):
-    chat, uid = g["chat"], g["uid"]
-    luck = get_luck(chat, uid)
-    amount = int(g["bet"] * mult * luck)
-    setbal(chat, uid, row(chat, uid)[0] - g["bet"] + amount)
-    return amount
-
-def win_text(chat, uid, amount):
-    luck = get_luck(chat, uid)
-    return f"{amount} 💵 (🍀 x{luck})" if luck > 1 else f"{amount} 💵"
-
-def spend(m, bet):
-    chat, uid = m.chat.id, m.from_user.id
-    setbal(chat, uid, row(chat, uid)[0] - bet)
 
 def lucky_roll(chat, uid, base_win: bool) -> bool:
     if base_win:
         return True
     luck = get_luck(chat, uid)
-    if luck <= 1:
+    if luck <= 1.0:
         return False
-    extra_tries = 1 if luck == 2 else (2 if luck == 5 else (4 if luck == 10 else 15))
-    chance = 0.25 if luck < 10 else (0.5 if luck == 10 else 0.85)
-    for _ in range(extra_tries):
-        if random.random() < chance:
-            return True
-    return False
+    save_chance = min(0.95, 1.0 - 1.0 / luck)
+    return random.random() < save_chance
+
+def win(g, mult):
+    luck = get_luck(g["chat"], g["uid"])
+    amount = int(g["bet"] * mult * luck)
+    setbal(g["chat"], g["uid"], row(g["chat"], g["uid"])[0] + amount)
+    return amount
+
+def win_text(chat, uid, amount: int) -> str:
+    luck = get_luck(chat, uid)
+    if luck > 1.0:
+        return f"+{amount} 💵 (с удачей 🍀 x{fmt_luck(luck)})!"
+    return f"+{amount} 💵!"
+
+def lose(g):
+    setbal(g["chat"], g["uid"], row(g["chat"], g["uid"])[0])
+
+async def check_bet(m: Message, bet: int) -> bool:
+    if bet <= 0:
+        await m.answer("Ставка > 0.")
+        return False
+    bal = row(m.chat.id, m.from_user.id)[0]
+    if bal < bet:
+        await m.answer(f"Не хватает 💵. Баланс: {bal} (напиши `бонус`).")
+        return False
+    return True
+
+def spend(m: Message, bet: int):
+    setbal(m.chat.id, m.from_user.id, row(m.chat.id, m.from_user.id)[0] - bet)
 
 # ------------------- АДМИН-ПАНЕЛЬ -------------------
 ADMIN_WAIT_RULES: set[int] = set()
