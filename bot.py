@@ -1284,6 +1284,18 @@ def gen_crash_point() -> float:
     crash = 0.96 / (1.0 - r)
     return round(min(100.0, max(1.01, crash)), 2)
 
+def crash_lobby_kb(chat_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="💵 +1 000", callback_data=f"crj|{chat_id}|1000"),
+            InlineKeyboardButton(text="💵 +5 000", callback_data=f"crj|{chat_id}|5000"),
+            InlineKeyboardButton(text="💵 +25 000", callback_data=f"crj|{chat_id}|25000"),
+        ],
+        [
+            InlineKeyboardButton(text="🔥 Ва-банк (весь баланс)", callback_data=f"crj|{chat_id}|all"),
+        ]
+    ])
+
 def render_crash_lobby(lobby: dict, sec_left: int) -> str:
     players = lobby["players"]
     if not players:
@@ -1295,10 +1307,11 @@ def render_crash_lobby(lobby: dict, sec_left: int) -> str:
         )
     return (
         f"🚀 <b>CRASH · НАБОР ИГРОКОВ</b>\n"
-        f"┌────────────────────\n"
-        f"│ ⏳ До взлёта: <b>{sec_left} сек.</b>\n"
-        f"│ 📝 Напиши в чат: <code>ставка 5000</code>\n"
-        f"└────────────────────\n"
+        f"<blockquote>"
+        f"⏳ До взлёта: <b>{sec_left} сек.</b>\n"
+        f"📝 Введи <b>любую сумму</b>: <code>ставка 1500</code>\n"
+        f"👇 Или жми кнопки ниже для быстрого входа"
+        f"</blockquote>\n"
         f"👥 <b>Участники ({len(players)}):</b>\n{p_lines}"
     )
 
@@ -1313,9 +1326,7 @@ def render_crash_flight(lobby: dict, mult: float) -> str:
             lines.append(f"🚀 {name}: {fmt_num(p['bet'])} → <b>{fmt_num(cur_win)} 💵</b>")
     return (
         f"🚀 <b>CRASH · РАКЕТА ЛЕТИТ!</b>\n"
-        f"┌────────────────────\n"
-        f"│ 📈 Множитель: <b>x{mult:.2f}</b>\n"
-        f"└────────────────────\n"
+        f"<blockquote>📈 Множитель: <b>x{mult:.2f}</b></blockquote>\n"
         + "\n".join(lines)
     )
 
@@ -1328,12 +1339,7 @@ def render_crash_end(lobby: dict, crash_at: float, max_reached: bool = False) ->
         else:
             lines.append(f"💥 {name}: сгорело <b>{fmt_num(p['bet'])} 💵</b>")
     header = "🔥 <b>CRASH · МАКСИМУМ x100.00!</b>" if max_reached else f"💥 <b>CRASH · ВЗРЫВ НА x{crash_at:.2f}!</b>"
-    return (
-        f"{header}\n"
-        f"┌────────────────────\n"
-        + "\n".join(lines) +
-        f"\n└────────────────────"
-    )
+    return f"{header}\n<blockquote>" + "\n".join(lines) + "</blockquote>"
 
 @dp.message(F.text.lower().in_({"краш", "краж", "/crash"}))
 async def cmd_crash_multi(m: Message):
@@ -1341,21 +1347,21 @@ async def cmd_crash_multi(m: Message):
     if chat_id in CRASH_LOBBIES:
         lobby = CRASH_LOBBIES[chat_id]
         if lobby["state"] == "waiting":
-            return await m.answer("⏳ Набор уже идёт! Пиши <code>ставка 5000</code>, чтобы войти.", parse_mode="HTML")
+            return await m.answer("⏳ Набор уже идёт! Пиши <code>ставка [сумма]</code> или жми кнопки выше.", parse_mode="HTML")
         return await m.answer("🚀 Ракета уже в полёте! Дождись окончания текущего раунда.")
 
     lobby = {
         "chat": chat_id,
         "state": "waiting",
         "sec_left": 30,
-        "players": {},  # uid -> {"name": str, "bet": int, "cashed_mult": float | None, "won_amount": int}
+        "players": {},
         "cur_mult": 1.0,
         "crash_at": gen_crash_point(),
         "msg": None,
     }
     CRASH_LOBBIES[chat_id] = lobby
 
-    msg = await m.answer(render_crash_lobby(lobby, 30), parse_mode="HTML")
+    msg = await m.answer(render_crash_lobby(lobby, 30), reply_markup=crash_lobby_kb(chat_id), parse_mode="HTML")
     lobby["msg"] = msg
 
     for sec in range(25, 0, -5):
@@ -1364,7 +1370,7 @@ async def cmd_crash_multi(m: Message):
             return
         lobby["sec_left"] = sec
         try:
-            await msg.edit_text(render_crash_lobby(lobby, sec), parse_mode="HTML")
+            await msg.edit_text(render_crash_lobby(lobby, sec), reply_markup=crash_lobby_kb(chat_id), parse_mode="HTML")
         except Exception:
             pass
 
@@ -1437,6 +1443,40 @@ async def cmd_crash_multi(m: Message):
     except Exception:
         pass
 
+@dp.callback_query(F.data.startswith("crj|"))
+async def cb_crash_quick_join(c: CallbackQuery):
+    _, chat_str, amt_str = c.data.split("|")
+    chat_id = int(chat_str)
+    lobby = CRASH_LOBBIES.get(chat_id)
+    if not lobby or lobby["state"] != "waiting":
+        return await c.answer("Набор в этот раунд уже закрыт ⏳", show_alert=True)
+
+    uid = c.from_user.id
+    if uid in lobby["players"]:
+        return await c.answer("Ты уже в игре! Жди взлёта 🚀", show_alert=True)
+
+    bal = row(chat_id, uid)[0]
+    bet = bal if amt_str == "all" else int(amt_str)
+    if bet <= 0 or bal < bet:
+        return await c.answer(f"Не хватает 💵! Твой баланс: {fmt_num(bal)}", show_alert=True)
+
+    setbal(chat_id, uid, bal - bet)
+    lobby["players"][uid] = {
+        "name": c.from_user.first_name or "Игрок",
+        "bet": bet,
+        "cashed_mult": None,
+        "won_amount": 0,
+    }
+    await c.answer(f"✅ Ставка {fmt_num(bet)} 💵 принята!")
+    try:
+        await c.message.edit_text(
+            render_crash_lobby(lobby, lobby.get("sec_left", 15)),
+            reply_markup=crash_lobby_kb(chat_id),
+            parse_mode="HTML",
+        )
+    except Exception:
+        pass
+
 @dp.message(F.text.regexp(r"(?i)^(?:ставка|ст)\s+([\d\s.,]+)$"))
 async def cmd_crash_join(m: Message):
     chat_id = m.chat.id
@@ -1466,10 +1506,13 @@ async def cmd_crash_join(m: Message):
     }
     await m.reply(f"✅ Ставка <b>{fmt_num(bet)} 💵</b> принята в Краш!", parse_mode="HTML")
 
-    # Мгновенно обновляем список участников в сообщении лобби
     if lobby.get("msg"):
         try:
-            await lobby["msg"].edit_text(render_crash_lobby(lobby, lobby.get("sec_left", 15)), parse_mode="HTML")
+            await lobby["msg"].edit_text(
+                render_crash_lobby(lobby, lobby.get("sec_left", 15)),
+                reply_markup=crash_lobby_kb(chat_id),
+                parse_mode="HTML",
+            )
         except Exception:
             pass
 
