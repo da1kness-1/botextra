@@ -29,7 +29,7 @@ def is_admin(uid: int) -> bool:
     return ADMIN_ID != 0 and uid == ADMIN_ID
 
 # ------------------- база -------------------
-import time
+import time, psycopg2
 
 DATABASE_URL = os.environ["DATABASE_URL"].strip()
 
