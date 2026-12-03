@@ -363,8 +363,6 @@ async def cmd_admin_luck(m: Message):
     set_luck(m.chat.id, m.from_user.id, mult)
     await m.answer(f"👑 Тебе установлена удача 🍀 x{fmt_luck(mult)}!")
 
-
-# ---------------- меню ----------------
 # ---------------- меню ----------------
 ADMIN_WAIT_RULES: set[int] = set()
 
@@ -387,7 +385,7 @@ async def adm_save_rules(m: Message):
 @dp.message(Command("start", "menu", "help"))
 @dp.message(F.text.lower().in_({"меню", "📋 меню", "помощь", "правила"}))
 async def cmd_start(m: Message):
-    await m.answer(get_setting("menu_text", MENU), reply_markup=get_main_kb(m.from_user.id))
+    await m.answer(get_setting("menu_text", MENU), reply_markup=get_main_kb(m.from_user.id), parse_mode="HTML")
 
 @dp.message(Command("balance", "bal", "баланс"))
 @dp.message(F.text.lower().in_({"б", "баланс", "💵 баланс"}))
@@ -399,14 +397,16 @@ async def cmd_bal(m: Message):
         lim_text = "♾️ Безлимит"
     else:
         lim_text = f"{fmt_num(max(0, DAILY_TRANSFER_LIMIT - sent_today))} / {fmt_num(DAILY_TRANSFER_LIMIT)} 💵"
+    name = html.escape(m.from_user.first_name or "Игрок")
     await m.answer(
-        f"💳 𝗣𝗥𝗢𝗙𝗜𝗟𝗘 · {m.from_user.first_name}\n"
-        f"┏━━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"┃ 💵 Баланс: {fmt_num(bal)} 💵\n"
-        f"┃ 🍀 Удача: x{fmt_luck(luck)}\n"
-        f"┃ 💸 Лимит сегодня: {lim_text}\n"
-        f"┗━━━━━━━━━━━━━━━━━━━━━━━",
+        f"💳 <b>ПРОФИЛЬ · {name}</b>\n"
+        f"<blockquote>"
+        f"💵 Баланс: <b>{fmt_num(bal)} 💵</b>\n"
+        f"🍀 Удача: <b>x{fmt_luck(luck)}</b>\n"
+        f"💸 Лимит сегодня: {lim_text}"
+        f"</blockquote>",
         reply_markup=get_main_kb(m.from_user.id),
+        parse_mode="HTML",
     )
 
 @dp.message(Command("bonus", "бонус"))
@@ -415,18 +415,21 @@ async def cmd_bonus(m: Message):
     got = claim_bonus(m.chat.id, m.from_user.id)
     if got is None:
         await m.answer(
-            "⏳ Ежедневный бонус уже забран!\nВозвращайся завтра за новой наградой 😼",
+            "⏳ <b>Ежедневный бонус уже забран!</b>\n"
+            "<blockquote>Возвращайся завтра за новой наградой 😼</blockquote>",
             reply_markup=get_main_kb(m.from_user.id),
+            parse_mode="HTML",
         )
     else:
         bal = row(m.chat.id, m.from_user.id)[0]
         await m.answer(
-            f"🎁 𝗗𝗔𝗜𝗟𝗬 𝗕𝗢𝗡𝗨𝗦\n"
-            f"┏━━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"┃ ✨ Начислено: +{fmt_num(got)} 💵\n"
-            f"┃ 💵 Текущий баланс: {fmt_num(bal)} 💵\n"
-            f"┗━━━━━━━━━━━━━━━━━━━━━━━",
+            f"🎁 <b>ЕЖЕДНЕВНЫЙ БОНУС</b>\n"
+            f"<blockquote>"
+            f"✨ Начислено: <b>+{fmt_num(got)} 💵</b>\n"
+            f"💵 Текущий баланс: <b>{fmt_num(bal)} 💵</b>"
+            f"</blockquote>",
             reply_markup=get_main_kb(m.from_user.id),
+            parse_mode="HTML",
         )
 
 def luck_shop_kb(uid: int, can_buy: bool) -> InlineKeyboardMarkup:
@@ -444,23 +447,23 @@ def luck_shop_text(chat: int, uid: int) -> tuple[str, bool]:
     bar = "🟩" * filled + "⬜" * (10 - filled)
     if next_luck is None:
         return (
-            f"🍀 𝗟𝗨𝗖𝗞 𝗦𝗛𝗢𝗣 · МАКСИМУМ\n"
-            f"┏━━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"┃ ⚡ Уровень: x{fmt_luck(cur)} (MAX)\n"
-            f"┃ {bar}\n"
-            f"┃ 💵 Баланс: {fmt_num(bal)} 💵\n"
-            f"┗━━━━━━━━━━━━━━━━━━━━━━━",
+            f"🍀 <b>МАГАЗИН УДАЧИ · МАКСИМУМ</b>\n"
+            f"<blockquote>"
+            f"⚡ Уровень: <b>x{fmt_luck(cur)} (MAX)</b>\n"
+            f"{bar}\n"
+            f"💵 Баланс: <b>{fmt_num(bal)} 💵</b>"
+            f"</blockquote>",
             False,
         )
     return (
-        f"🍀 𝗟𝗨𝗖𝗞 𝗦𝗛𝗢𝗣 · ПРОКАЧКА УДАЧИ\n"
-        f"┏━━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"┃ ⚡ Текущая: x{fmt_luck(cur)}  ➔  x{fmt_luck(next_luck)}\n"
-        f"┃ {bar}\n"
-        f"┃ 🏷 Цена улучшения: {fmt_num(price)} 💵\n"
-        f"┃ 💵 Твой баланс: {fmt_num(bal)} 💵\n"
-        f"┗━━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"💡 Удача умножает выигрыш и спасает от проигрыша!",
+        f"🍀 <b>ПРОКАЧКА УДАЧИ</b>\n"
+        f"<blockquote>"
+        f"⚡ Уровень: <b>x{fmt_luck(cur)} ➔ x{fmt_luck(next_luck)}</b>\n"
+        f"{bar}\n"
+        f"🏷 Цена улучшения: <b>{fmt_num(price)} 💵</b>\n"
+        f"💵 Твой баланс: <b>{fmt_num(bal)} 💵</b>"
+        f"</blockquote>\n"
+        f"💡 <i>Удача умножает выигрыш и спасает от проигрыша</i>",
         True,
     )
 
@@ -468,7 +471,7 @@ def luck_shop_text(chat: int, uid: int) -> tuple[str, bool]:
 @dp.message(F.text.lower().in_({"удача", "🍀 удача", "купить удачу", "улучшить удачу"}))
 async def cmd_luck_shop(m: Message):
     text, can_buy = luck_shop_text(m.chat.id, m.from_user.id)
-    await m.answer(text, reply_markup=luck_shop_kb(m.from_user.id, can_buy))
+    await m.answer(text, reply_markup=luck_shop_kb(m.from_user.id, can_buy), parse_mode="HTML")
 
 @dp.callback_query(F.data.startswith("buyluck|"))
 async def cb_buy_luck(c: CallbackQuery):
@@ -491,27 +494,67 @@ async def cb_buy_luck(c: CallbackQuery):
     await c.answer(f"🍀 Удача улучшена до x{fmt_luck(next_luck)}!")
 
     text, can_buy = luck_shop_text(chat, uid)
-    await c.message.edit_text(text, reply_markup=luck_shop_kb(uid, can_buy))
+    await c.message.edit_text(text, reply_markup=luck_shop_kb(uid, can_buy), parse_mode="HTML")
+
+def top_kb(mode: str) -> InlineKeyboardMarkup:
+    if mode == "chat":
+        btn = InlineKeyboardButton(text="🌍 Показать топ мира", callback_data="top|world")
+    else:
+        btn = InlineKeyboardButton(text="🏆 Показать топ чата", callback_data="top|chat")
+    return InlineKeyboardMarkup(inline_keyboard=[[btn]])
+
+async def build_top_text(chat_id: int, mode: str) -> str:
+    medals = ["🥇", "🥈", "🥉", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"]
+    if mode == "world":
+        r = db.execute(
+            "SELECT uid, SUM(bal) AS total_bal FROM users GROUP BY uid ORDER BY total_bal DESC LIMIT 10"
+        ).fetchall()
+        title = "🌍 <b>ТОП МИРА · ВСЕ ЧАТЫ БОТА</b>"
+    else:
+        r = db.execute(
+            "SELECT uid, bal FROM users WHERE chat=? ORDER BY bal DESC LIMIT 10",
+            (chat_id,),
+        ).fetchall()
+        title = "🏆 <b>ТОП БОГАЧЕЙ ЧАТА</b>"
+
+    if not r:
+        return f"{title}\n<blockquote>Пока пусто. Сделай первую ставку!</blockquote>"
+
+    rows_txt = []
+    for i, (uid, bal) in enumerate(r):
+        name = "Игрок"
+        try:
+            if mode == "chat":
+                name = (await bot.get_chat_member(chat_id, uid)).user.first_name or "Игрок"
+            else:
+                name = (await bot.get_chat(uid)).first_name or "Игрок"
+        except Exception:
+            pass
+        rows_txt.append(f"{medals[i]} {html.escape(name)} — <b>{fmt_num(bal)} 💵</b>")
+
+    return f"{title}\n<blockquote>" + "\n".join(rows_txt) + "</blockquote>"
 
 @dp.message(Command("top", "топ"))
-@dp.message(F.text.lower().in_({"топ", "🏆 топ"}))
+@dp.message(F.text.lower().in_({"топ", "🏆 топ", "топ чата"}))
 async def cmd_top(m: Message):
-    r = db.execute("SELECT uid, bal FROM users WHERE chat=? ORDER BY bal DESC LIMIT 5",
-                   (m.chat.id,)).fetchall()
-    if not r:
-        return await m.answer("🏆 Рейтинг пока пуст. Сделай первую ставку!")
-    medals = ["🥇", "🥈", "🥉", "4️⃣", "5️⃣"]
-    lines = ["🏆 𝗧𝗢𝗣 𝗥𝗜𝗖𝗛 · БОГАЧИ ЧАТА", "┏━━━━━━━━━━━━━━━━━━━━━━━"]
-    for i, (uid, bal) in enumerate(r):
-        try:
-            name = (await bot.get_chat_member(m.chat.id, uid)).user.first_name or "Игрок"
-        except Exception:
-            name = "Игрок"
-        lines.append(f"┃ {medals[i]} {name} — {fmt_num(bal)} 💵")
-    lines.append("┗━━━━━━━━━━━━━━━━━━━━━━━")
-    await m.answer("\n".join(lines))
+    text = await build_top_text(m.chat.id, "chat")
+    await m.answer(text, reply_markup=top_kb("chat"), parse_mode="HTML")
 
-# ---------------- МИНЫ ----------------
+@dp.message(F.text.lower().in_({"топ мира", "мировой топ", "🌍 топ мира"}))
+async def cmd_top_world(m: Message):
+    text = await build_top_text(m.chat.id, "world")
+    await m.answer(text, reply_markup=top_kb("world"), parse_mode="HTML")
+
+@dp.callback_query(F.data.startswith("top|"))
+async def cb_top_switch(c: CallbackQuery):
+    mode = c.data.split("|")[1]
+    text = await build_top_text(c.message.chat.id, mode)
+    try:
+        await c.message.edit_text(text, reply_markup=top_kb(mode), parse_mode="HTML")
+    except Exception:
+        pass
+    await c.answer()
+
 # ---------------- МИНЫ ----------------
 def mines_kb(gid, g):
     kb = []
