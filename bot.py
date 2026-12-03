@@ -1288,8 +1288,8 @@ async def cmd_casino(m: Message):
 CRASH_LOBBIES: dict[int, dict] = {}  # chat_id -> активный раунд в чате
 
 def gen_crash_point() -> float:
-    if random.random() < 0.04:
-        return 1.0
+    if random.random() < 0.05:
+        return 1.00
     r = random.random()
     crash = 0.96 / (1.0 - r)
     return round(min(100.0, max(1.01, crash)), 2)
@@ -1430,9 +1430,10 @@ async def _run_crash_round(chat_id: int, lobby: dict):
     except Exception:
         pass
 
+    # Идём строго по +0.20x (1.00 -> 1.20 -> 1.40 -> 1.60 ...), после x5.00 ускоряем шаг
     cur = 1.00
     while cur < 100.00:
-        await asyncio.sleep(1.1)
+        await asyncio.sleep(1.2)
         if CRASH_LOBBIES.get(chat_id) is not lobby:
             return
 
@@ -1444,23 +1445,21 @@ async def _run_crash_round(chat_id: int, lobby: dict):
                 pass
             return
 
-        if cur < 1.50:
-            step = round(random.uniform(0.03, 0.06), 2)
-        elif cur < 3.00:
-            step = round(random.uniform(0.08, 0.16), 2)
-        elif cur < 10.00:
-            step = round(random.uniform(0.35, 0.75), 2)
-        elif cur < 30.00:
-            step = round(random.uniform(1.40, 2.80), 2)
+        if cur < 5.00:
+            step = 0.20
+        elif cur < 20.00:
+            step = 1.00
         else:
-            step = round(random.uniform(5.00, 12.00), 2)
+            step = 5.00
 
         nxt = round(min(100.00, cur + step), 2)
 
+        # Если точка взрыва попала на этот шаг (например, 1.00 или 1.20) — взрываем на этом значении
         if crash_at <= nxt:
             CRASH_LOBBIES.pop(chat_id, None)
+            real_crash = nxt if crash_at > cur else round(crash_at, 2)
             try:
-                await msg.edit_text(render_crash_end(lobby, crash_at), parse_mode="HTML")
+                await msg.edit_text(render_crash_end(lobby, real_crash), parse_mode="HTML")
             except Exception:
                 pass
             return
