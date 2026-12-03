@@ -209,7 +209,12 @@ def get_main_kb(uid: int) -> ReplyKeyboardMarkup:
     ]
     if is_admin(uid):
         rows.append([KeyboardButton(text="👑 Админ")])
-    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True, is_persistent=False)
+    return ReplyKeyboardMarkup(
+        keyboard=rows,
+        resize_keyboard=True,
+        is_persistent=False,
+        selective=True,
+    )
 
 def admin_inline_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
@@ -459,21 +464,21 @@ async def adm_save_rules(m: Message):
     txt = m.text.strip()
     if txt.lower() == "отмена":
         ADMIN_WAIT_RULES.discard(uid)
-        return await m.answer("❌ Изменение правил отменено.", reply_markup=get_main_kb(uid))
+        return await m.answer("❌ Изменение правил отменено."
     if txt.lower() == "сброс":
         set_setting("menu_text", MENU)
         ADMIN_WAIT_RULES.discard(uid)
-        return await m.answer("✅ Правила сброшены к стандартным!", reply_markup=get_main_kb(uid))
+        return await m.answer("✅ Правила сброшены к стандартным!"
 
     set_setting("menu_text", m.text)
     ADMIN_WAIT_RULES.discard(uid)
-    await m.answer("✅ Новые правила сохранены и уже отображаются игрокам!", reply_markup=get_main_kb(uid))
+    await m.answer("✅ Новые правила сохранены и уже отображаются игрокам!"
 
 @dp.message(Command("start", "menu", "help"))
 @dp.message(F.text.lower().in_({"меню", "📋 меню", "помощь", "правила"}))
 async def cmd_start(m: Message):
     track_chat_user(m.chat.id, m.from_user.id)
-    await m.answer(MENU, reply_markup=get_main_kb(m.from_user.id), parse_mode="HTML")
+    await m.answer(MENU,  parse_mode="HTML")
 
 @dp.message(Command("balance", "bal", "баланс"))
 @dp.message(F.text.lower().in_({"б", "баланс", "💵 баланс"}))
@@ -493,7 +498,7 @@ async def cmd_bal(m: Message):
         f"🍀 Удача: <b>x{fmt_luck(luck)}</b>\n"
         f"💸 Лимит сегодня: {lim_text}"
         f"</blockquote>",
-        reply_markup=get_main_kb(m.from_user.id),
+        
         parse_mode="HTML",
     )
 
@@ -544,7 +549,7 @@ async def cmd_bonus(m: Message):
         await m.answer(
             "⏳ <b>Ежедневный бонус уже забран!</b>\n"
             "<blockquote>Возвращайся завтра за новой наградой 🐱</blockquote>",
-            reply_markup=get_main_kb(m.from_user.id),
+            
             parse_mode="HTML",
         )
     else:
@@ -555,7 +560,7 @@ async def cmd_bonus(m: Message):
             f"✨ Начислено: <b>+{fmt_num(got)} 💵</b>\n"
             f"💵 Текущий баланс: <b>{fmt_num(bal)} 💵</b>"
             f"</blockquote>",
-            reply_markup=get_main_kb(m.from_user.id),
+            
             parse_mode="HTML",
         )
 
