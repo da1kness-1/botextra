@@ -1,4 +1,4 @@
-import os, random, sqlite3, datetime, logging, asyncio
+import os, random, sqlite3, datetime, logging, asyncio, html
 from aiogram import Bot, Dispatcher, F
 from aiogram.types import (
     Message,
@@ -274,7 +274,7 @@ def lucky_roll(chat, uid, base_win: bool) -> bool:
             return True
     return False
 
-# ---------------- АДМИН-ПАНЕЛЬ ----------------
+# ------------------- АДМИН-ПАНЕЛЬ -------------------
 ADMIN_WAIT_RULES: set[int] = set()
 
 @dp.message(Command("admin"))
@@ -310,14 +310,16 @@ async def cb_admin(c: CallbackQuery):
         setbal(chat, uid, new_bal)
         await c.answer(f"+{int(val)} 💵 начислено!")
         await c.message.edit_text(
-            f"👑 Панель создателя\n💵 Твой баланс: {new_bal}\n🍀 Твоя удача: x{fmt_luck(get_luck(chat, uid))}",
+            f"👑 Панель создателя\n💵 Твой баланс: {new_bal}\n"
+            f"🍀 Твоя удача: x{fmt_luck(get_luck(chat, uid))}",
             reply_markup=admin_inline_kb(),
         )
     elif action == "luck":
         set_luck(chat, uid, val)
         await c.answer(f"Установлена удача 🍀 x{fmt_luck(val)}!")
         await c.message.edit_text(
-            f"👑 Панель создателя\n💵 Твой баланс: {row(chat, uid)[0]}\n🍀 Твоя удача: x{fmt_luck(val)}",
+            f"👑 Панель создателя\n💵 Твой баланс: {row(chat, uid)[0]}\n"
+            f"🍀 Твоя удача: x{fmt_luck(val)}",
             reply_markup=admin_inline_kb(),
         )
     elif action == "zero":
@@ -343,22 +345,6 @@ async def cb_admin(c: CallbackQuery):
             "• Чтобы отменить — отправь `отмена`",
             parse_mode="Markdown",
         )
-
-@dp.message(lambda m: m.from_user and m.from_user.id in ADMIN_WAIT_RULES and bool(m.text))
-async def adm_save_rules(m: Message):
-    uid = m.from_user.id
-    txt = m.text.strip()
-    if txt.lower() == "отмена":
-        ADMIN_WAIT_RULES.discard(uid)
-        return await m.answer("❌ Изменение правил отменено.", reply_markup=get_main_kb(uid))
-    if txt.lower() == "сброс":
-        set_setting("menu_text", MENU)
-        ADMIN_WAIT_RULES.discard(uid)
-        return await m.answer("✅ Правила сброшены к стандартным!", reply_markup=get_main_kb(uid))
-
-    set_setting("menu_text", m.text)
-    ADMIN_WAIT_RULES.discard(uid)
-    await m.answer("✅ Новые правила сохранены и уже отображаются игрокам!", reply_markup=get_main_kb(uid))
 
 @dp.message(F.text.regexp(r"(?i)^удача\s+(?:(\S+)\s+)?(\d+(?:\.\d+)?)$"))
 async def cmd_admin_luck(m: Message):
@@ -389,9 +375,53 @@ async def cmd_admin_luck(m: Message):
     set_luck(m.chat.id, m.from_user.id, mult)
     await m.answer(f"👑 Тебе установлена удача 🍀 x{fmt_luck(mult)}!")
 
-# ---------------- меню ----------------
-ADMIN_WAIT_RULES: set[int] = set()
+@dp.message(F.text.regexp(r"(?i)^себе\s+(\d+)$"))
+async def cmd_admin_self(m: Message):
+    if not is_admin(m.from_user.id):
+        return
+    amount = int(m.text.split()[1])
+    new_bal = row(m.chat.id, m.from_user.id)[0] + amount
+    setbal(m.chat.id, m.from_user.id, new_bal)
+    await m.answer(f"👑 Начислено себе +{fmt_num(amount)} 💵. Баланс: {fmt_num(new_bal)} 💵.")
 
+@dp.message(F.text.regexp(r"(?i)^(выдать|забрать)\s+(\d+)$"))
+async def cmd_admin_give_take(m: Message):
+    if not is_admin(m.from_user.id):
+        return
+    if not m.reply_to_message or m.reply_to_message.from_user.is_bot:
+        return await m.answer("❌ Ответь (Reply) на сообщение игрока.")
+    parts = m.text.split()
+    action, amount = parts[0].lower(), int(parts[1])
+    target = m.reply_to_message.from_user
+    cur_bal = row(m.chat.id, target.id)[0]
+
+    if action == "выдать":
+        setbal(m.chat.id, target.id, cur_bal + amount)
+        await m.answer(f"👑 Игроку {html.escape(target.first_name)} выдано +{fmt_num(amount)} 💵!", parse_mode="HTML")
+    else:
+        setbal(m.chat.id, target.id, max(0, cur_bal - amount))
+        await m.answer(f"👑 У игрока {html.escape(target.first_name)} забрано -{fmt_num(amount)} 💵!", parse_mode="HTML")
+
+@dp.message(F.text.lower().in_({"безлимит", "вернутьлимит", "сброслимит"}))
+async def cmd_admin_limits(m: Message):
+    if not is_admin(m.from_user.id):
+        return
+    if not m.reply_to_message or m.reply_to_message.from_user.is_bot:
+        return await m.answer("❌ Ответь (Reply) на сообщение игрока.")
+    target = m.reply_to_message.from_user
+    cmd = m.text.lower()
+
+    if cmd == "безлимит":
+        set_unlimited(m.chat.id, target.id, 1)
+        await m.answer(f"👑 Игроку {html.escape(target.first_name)} включён безлимит на переводы!", parse_mode="HTML")
+    elif cmd == "вернутьлимит":
+        set_unlimited(m.chat.id, target.id, 0)
+        await m.answer(f"👑 Игроку {html.escape(target.first_name)} возвращён стандартный лимит!", parse_mode="HTML")
+    elif cmd == "сброслимит":
+        reset_daily_sent(m.chat.id, target.id)
+        await m.answer(f"👑 Игроку {html.escape(target.first_name)} сброшен потраченный за сегодня лимит!", parse_mode="HTML")
+
+# ------------------- меню -------------------
 @dp.message(lambda m: m.from_user and m.from_user.id in ADMIN_WAIT_RULES and bool(m.text))
 async def adm_save_rules(m: Message):
     uid = m.from_user.id
@@ -420,12 +450,12 @@ async def cmd_bal(m: Message):
     luck = get_luck(m.chat.id, m.from_user.id)
     _, sent_today, unlimited = get_transfer_info(m.chat.id, m.from_user.id)
     if is_admin(m.from_user.id) or unlimited == 1:
-        lim_text = "♾️ Безлимит"
+        lim_text = "♾ Безлимит"
     else:
         lim_text = f"{fmt_num(max(0, DAILY_TRANSFER_LIMIT - sent_today))} / {fmt_num(DAILY_TRANSFER_LIMIT)} 💵"
     name = html.escape(m.from_user.first_name or "Игрок")
     await m.answer(
-        f"💳 <b>ПРОФИЛЬ · {name}</b>\n"
+        f"🪪 <b>ПРОФИЛЬ · {name}</b>\n"
         f"<blockquote>"
         f"💵 Баланс: <b>{fmt_num(bal)} 💵</b>\n"
         f"🍀 Удача: <b>x{fmt_luck(luck)}</b>\n"
@@ -435,6 +465,34 @@ async def cmd_bal(m: Message):
         parse_mode="HTML",
     )
 
+@dp.message(F.text.regexp(r"(?i)^перевод\s+(\d+)$"))
+async def cmd_transfer(m: Message):
+    if not m.reply_to_message or m.reply_to_message.from_user.is_bot:
+        return await m.answer("❌ Ответь (Reply) на сообщение игрока, которому хочешь перевести монеты.")
+    target = m.reply_to_message.from_user
+    if target.id == m.from_user.id:
+        return await m.answer("❌ Нельзя переводить самому себе.")
+
+    amount = int(m.text.split()[1])
+    if amount <= 0:
+        return await m.answer("❌ Сумма перевода должна быть больше нуля.")
+
+    bal = row(m.chat.id, m.from_user.id)[0]
+    if bal < amount:
+        return await m.answer(f"❌ Не хватает 💵. У тебя {fmt_num(bal)}.")
+
+    if not is_admin(m.from_user.id):
+        _, sent_today, unlimited = get_transfer_info(m.chat.id, m.from_user.id)
+        if unlimited == 0 and sent_today + amount > DAILY_TRANSFER_LIMIT:
+            rem = max(0, DAILY_TRANSFER_LIMIT - sent_today)
+            return await m.answer(f"❌ Превышен дневной лимит переводов! Остаток на сегодня: {fmt_num(rem)} 💵.")
+        add_transfer_sent(m.chat.id, m.from_user.id, amount)
+
+    setbal(m.chat.id, m.from_user.id, bal - amount)
+    target_bal = row(m.chat.id, target.id)[0]
+    setbal(m.chat.id, target.id, target_bal + amount)
+    await m.answer(f"💸 Переведено <b>{fmt_num(amount)} 💵</b> игроку {html.escape(target.first_name)}!", parse_mode="HTML")
+
 @dp.message(Command("bonus", "бонус"))
 @dp.message(F.text.lower().in_({"бонус", "🎁 бонус", "получить бонус"}))
 async def cmd_bonus(m: Message):
@@ -442,7 +500,7 @@ async def cmd_bonus(m: Message):
     if got is None:
         await m.answer(
             "⏳ <b>Ежедневный бонус уже забран!</b>\n"
-            "<blockquote>Возвращайся завтра за новой наградой 😼</blockquote>",
+            "<blockquote>Возвращайся завтра за новой наградой 🐱</blockquote>",
             reply_markup=get_main_kb(m.from_user.id),
             parse_mode="HTML",
         )
@@ -484,7 +542,7 @@ def luck_shop_text(chat: int, uid: int) -> tuple[str, bool]:
     return (
         f"🍀 <b>ПРОКАЧКА УДАЧИ</b>\n"
         f"<blockquote>"
-        f"⚡ Уровень: <b>x{fmt_luck(cur)} ➔ x{fmt_luck(next_luck)}</b>\n"
+        f"⚡ Уровень: <b>x{fmt_luck(cur)} → x{fmt_luck(next_luck)}</b>\n"
         f"{bar}\n"
         f"🏷 Цена улучшения: <b>{fmt_num(price)} 💵</b>\n"
         f"💵 Твой баланс: <b>{fmt_num(bal)} 💵</b>"
@@ -531,16 +589,13 @@ def top_kb(mode: str) -> InlineKeyboardMarkup:
 
 async def build_top_text(chat_id: int, mode: str) -> str:
     medals = ["🥇", "🥈", "🥉", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"]
+    r = db.execute(
+        "SELECT uid, bal FROM users WHERE chat=? ORDER BY bal DESC LIMIT 10",
+        (GLOBAL_CHAT,),
+    ).fetchall()
     if mode == "world":
-        r = db.execute(
-            "SELECT uid, SUM(bal) AS total_bal FROM users GROUP BY uid ORDER BY total_bal DESC LIMIT 10"
-        ).fetchall()
         title = "🌍 <b>ТОП МИРА · ВСЕ ЧАТЫ БОТА</b>"
     else:
-        r = db.execute(
-            "SELECT uid, bal FROM users WHERE chat=? ORDER BY bal DESC LIMIT 10",
-            (chat_id,),
-        ).fetchall()
         title = "🏆 <b>ТОП БОГАЧЕЙ ЧАТА</b>"
 
     if not r:
@@ -991,7 +1046,7 @@ async def cb_stand(c: CallbackQuery):
     await c.message.edit_text(format_table(g, reveal_dealer=True) + f"\n\n{res}")
     await c.answer()
 
-# ---------------- КУБ ----------------
+# ------------------- КУБ -------------------
 @dp.message(F.text.regexp(r"(?i)^куб\s+(\d+)\s+(\d+)$"))
 async def cmd_cube(m: Message):
     parts = m.text.split()
@@ -1001,6 +1056,7 @@ async def cmd_cube(m: Message):
     if not 1 <= n <= 6:
         return await m.answer("Число от 1 до 6.")
 
+    spend(m, bet)
     dice_msg = await m.answer_dice(emoji="🎲")
     dice = dice_msg.dice.value  # от 1 до 6
     await asyncio.sleep(2.5)
@@ -1035,6 +1091,7 @@ async def cmd_cube_big(m: Message):
     if (side == "больше" and n >= 6) or (side == "меньше" and n <= 1):
         return await m.answer("Невозможный диапазон.")
 
+    spend(m, bet)
     dice_msg = await m.answer_dice(emoji="🎲")
     dice = dice_msg.dice.value
     await asyncio.sleep(2.5)
@@ -1063,7 +1120,6 @@ async def cmd_cube_big(m: Message):
         except Exception:
             pass
         await status_msg.edit_text(f"🎲 Выпало {dice}. Не угадал!\n❌ Ставка {bet} 💵 сгорела.")
-
 
 # ---------------- РУЛЕТКА ----------------
 # ---------------- РУЛЕТКА ----------------
@@ -1172,11 +1228,10 @@ async def cmd_roul(m: Message):
             f"┗━━━━━━━━━━━━━━━━━━━━━━━"
         )
 
-
-# ---------------- СЛОТЫ (АНИМИРОВАННЫЙ 🎰) ----------------
-def slot_mult(val: int) -> float:
+# ------------------- КАЗИНО (АНИМИРОВАННЫЙ 🎰) -------------------
+def casino_mult(val: int) -> float:
     if val == 64:
-        return 10.0  # 7️⃣ 7️⃣ 7️⃣
+        return 10.0  # 7 7 7
     if val in (1, 22, 43):
         return 3.0   # три одинаковых (BAR, ягоды или лимоны)
     v = val - 1
@@ -1186,14 +1241,15 @@ def slot_mult(val: int) -> float:
     return 0.0
 
 @dp.message(F.text.regexp(r"(?i)^казино\s+(\d+)$"))
-async def cmd_slot(m: Message):
+async def cmd_casino(m: Message):
     bet = int(m.text.split()[1])
     if not await check_bet(m, bet):
         return
 
+    spend(m, bet)
     msg = await m.answer_dice(emoji="🎰")
     val = msg.dice.value  # от 1 до 64
-    mult = slot_mult(val)
+    mult = casino_mult(val)
 
     await asyncio.sleep(2.2)
 
@@ -1207,7 +1263,6 @@ async def cmd_slot(m: Message):
     else:
         lose(g)
         await m.reply("💥 Все символы разные. Ставка сгорела.")
-
 
 # ---------------- вебхук / поллинг ----------------
 async def webhook_handler(request: web.Request):
