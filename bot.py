@@ -223,6 +223,8 @@ MENU = (
     "┃ 🎡 `рул 1000 к` — рулетка (`к`/`ч`/`з`)\n"
     "┃ 📜 `лог` — лента 10 выпадений рулетки\n"
     "┃ 🎰 `казино 1000` — автоматы 3×3 (до x10)\n"
+    "| 🚀 `краш` — общий полёт для всех игроков\n"
+
     "┗━━━━━━━━━━━━━━━━━━━━━━━"
 )
 
@@ -1263,6 +1265,220 @@ async def cmd_casino(m: Message):
     else:
         lose(g)
         await m.reply("💥 Все символы разные. Ставка сгорела.")
+
+# ------------------- КРАШ МУЛЬТИПЛЕЕР (🚀) -------------------
+CRASH_LOBBIES: dict[int, dict] = {}  # chat_id -> активный раунд в чате
+
+def gen_crash_point() -> float:
+    if random.random() < 0.04:
+        return 1.0
+    r = random.random()
+    crash = 0.96 / (1.0 - r)
+    return round(min(100.0, max(1.01, crash)), 2)
+
+def render_crash_lobby(lobby: dict, sec_left: int) -> str:
+    players = lobby["players"]
+    if not players:
+        p_lines = "<i>Пока никто не поставил...</i>"
+    else:
+        p_lines = "\n".join(
+            f"• {html.escape(p['name'])} — <b>{fmt_num(p['bet'])} 💵</b>"
+            for p in players.values()
+        )
+    return (
+        f"🚀 <b>CRASH · НАБОР ИГРОКОВ</b>\n"
+        f"┌────────────────────\n"
+        f"│ ⏳ До взлёта: <b>{sec_left} сек.</b>\n"
+        f"│ 📝 Напиши в чат: <code>ставка 5000</code>\n"
+        f"└────────────────────\n"
+        f"👥 <b>Участники ({len(players)}):</b>\n{p_lines}"
+    )
+
+def render_crash_flight(lobby: dict, mult: float) -> str:
+    lines = []
+    for p in lobby["players"].values():
+        name = html.escape(p["name"])
+        if p["cashed_mult"]:
+            lines.append(f"✅ {name}: <b>+{fmt_num(p['won_amount'])} 💵</b> (x{p['cashed_mult']:.2f})")
+        else:
+            cur_win = int(p["bet"] * mult)
+            lines.append(f"🚀 {name}: {fmt_num(p['bet'])} → <b>{fmt_num(cur_win)} 💵</b>")
+    return (
+        f"🚀 <b>CRASH · РАКЕТА ЛЕТИТ!</b>\n"
+        f"┌────────────────────\n"
+        f"│ 📈 Множитель: <b>x{mult:.2f}</b>\n"
+        f"└────────────────────\n"
+        + "\n".join(lines)
+    )
+
+def render_crash_end(lobby: dict, crash_at: float, max_reached: bool = False) -> str:
+    lines = []
+    for p in lobby["players"].values():
+        name = html.escape(p["name"])
+        if p["cashed_mult"]:
+            lines.append(f"✅ {name}: забрал <b>{fmt_num(p['won_amount'])} 💵</b> (x{p['cashed_mult']:.2f})")
+        else:
+            lines.append(f"💥 {name}: сгорело <b>{fmt_num(p['bet'])} 💵</b>")
+    header = "🔥 <b>CRASH · МАКСИМУМ x100.00!</b>" if max_reached else f"💥 <b>CRASH · ВЗРЫВ НА x{crash_at:.2f}!</b>"
+    return (
+        f"{header}\n"
+        f"┌────────────────────\n"
+        + "\n".join(lines) +
+        f"\n└────────────────────"
+    )
+
+@dp.message(F.text.lower().in_({"краш", "краж", "/crash"}))
+async def cmd_crash_multi(m: Message):
+    chat_id = m.chat.id
+    if chat_id in CRASH_LOBBIES:
+        lobby = CRASH_LOBBIES[chat_id]
+        if lobby["state"] == "waiting":
+            return await m.answer("⏳ Набор уже идёт! Пиши <code>ставка 5000</code>, чтобы войти.", parse_mode="HTML")
+        return await m.answer("🚀 Ракета уже в полёте! Дождись окончания текущего раунда.")
+
+    lobby = {
+        "chat": chat_id,
+        "state": "waiting",
+        "players": {},  # uid -> {"name": str, "bet": int, "cashed_mult": float | None, "won_amount": int}
+        "cur_mult": 1.0,
+        "crash_at": gen_crash_point(),
+        "msg": None,
+    }
+    CRASH_LOBBIES[chat_id] = lobby
+
+    msg = await m.answer(render_crash_lobby(lobby, 30), parse_mode="HTML")
+    lobby["msg"] = msg
+
+    # Обратный отсчёт 30 секунд (обновляем каждые 5 секунд, чтобы не словить лимит Telegram)
+    for sec in range(25, 0, -5):
+        await asyncio.sleep(5)
+        if CRASH_LOBBIES.get(chat_id) is not lobby:
+            return
+        try:
+            await msg.edit_text(render_crash_lobby(lobby, sec), parse_mode="HTML")
+        except Exception:
+            pass
+
+    await asyncio.sleep(5)
+    if CRASH_LOBBIES.get(chat_id) is not lobby:
+        return
+
+    # Если никто не сделал ставку — отменяем раунд
+    if not lobby["players"]:
+        CRASH_LOBBIES.pop(chat_id, None)
+        try:
+            await msg.edit_text("❌ <b>CRASH · Раунд отменён</b> (никто не сделал ставку).", parse_mode="HTML")
+        except Exception:
+            pass
+        return
+
+    # Начинаем полёт
+    lobby["state"] = "flying"
+    crash_at = lobby["crash_at"]
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="💰 Забрать свой выигрыш", callback_data=f"mcrc|{chat_id}")]
+    ])
+
+    try:
+        await msg.edit_text(render_crash_flight(lobby, 1.0), reply_markup=kb, parse_mode="HTML")
+    except Exception:
+        pass
+
+    steps = [
+        1.15, 1.30, 1.50, 1.75, 2.00, 2.35, 2.75, 3.20, 3.80, 4.50,
+        5.50, 6.80, 8.50, 10.5, 13.0, 16.5, 21.0, 27.0, 35.0, 45.0,
+        60.0, 80.0, 100.0
+    ]
+
+    for nxt in steps:
+        await asyncio.sleep(1.4)
+        if CRASH_LOBBIES.get(chat_id) is not lobby:
+            return
+
+        # Если все участники уже забрали выигрыш — досрочно завершаем полёт
+        if all(p["cashed_mult"] is not None for p in lobby["players"].values()):
+            CRASH_LOBBIES.pop(chat_id, None)
+            try:
+                await msg.edit_text(render_crash_end(lobby, crash_at), parse_mode="HTML")
+            except Exception:
+                pass
+            return
+
+        # Проверка на взрыв
+        if crash_at <= nxt:
+            CRASH_LOBBIES.pop(chat_id, None)
+            try:
+                await msg.edit_text(render_crash_end(lobby, crash_at), parse_mode="HTML")
+            except Exception:
+                pass
+            return
+
+        lobby["cur_mult"] = nxt
+        try:
+            await msg.edit_text(render_crash_flight(lobby, nxt), reply_markup=kb, parse_mode="HTML")
+        except Exception:
+            pass
+
+    # Автовывод при достижении x100.00
+    CRASH_LOBBIES.pop(chat_id, None)
+    for uid, p in lobby["players"].items():
+        if p["cashed_mult"] is None:
+            amount = int(p["bet"] * 100.0)
+            p["cashed_mult"] = 100.0
+            p["won_amount"] = amount
+            setbal(chat_id, uid, row(chat_id, uid)[0] + amount)
+
+    try:
+        await msg.edit_text(render_crash_end(lobby, 100.0, max_reached=True), parse_mode="HTML")
+    except Exception:
+        pass
+
+@dp.message(F.text.regexp(r"(?i)^(?:ставка|ст)\s+(\d+)$"))
+async def cmd_crash_join(m: Message):
+    chat_id = m.chat.id
+    lobby = CRASH_LOBBIES.get(chat_id)
+    if not lobby or lobby["state"] != "waiting":
+        return
+
+    uid = m.from_user.id
+    if uid in lobby["players"]:
+        return await m.reply("⚠️ Ты уже в игре! Жди взлёта ракеты.")
+
+    bet = int(m.text.split()[1])
+    if not await check_bet(m, bet):
+        return
+
+    spend(m, bet)
+    lobby["players"][uid] = {
+        "name": m.from_user.first_name or "Игрок",
+        "bet": bet,
+        "cashed_mult": None,
+        "won_amount": 0,
+    }
+    await m.reply(f"✅ Ставка <b>{fmt_num(bet)} 💵</b> принята в Краш!", parse_mode="HTML")
+
+@dp.callback_query(F.data.startswith("mcrc|"))
+async def cb_crash_multi_cash(c: CallbackQuery):
+    chat_id = int(c.data.split("|")[1])
+    lobby = CRASH_LOBBIES.get(chat_id)
+    if not lobby or lobby["state"] != "flying":
+        return await c.answer("Раунд уже завершён 💥", show_alert=True)
+
+    uid = c.from_user.id
+    p = lobby["players"].get(uid)
+    if not p:
+        return await c.answer("Ты не участвуешь в этом раунде ❌", show_alert=True)
+    if p["cashed_mult"] is not None:
+        return await c.answer(f"Ты уже забрал выигрыш на x{p['cashed_mult']:.2f}!", show_alert=True)
+
+    mult = lobby["cur_mult"]
+    amount = int(p["bet"] * mult)
+    p["cashed_mult"] = mult
+    p["won_amount"] = amount
+
+    # Начисляем выигрыш без влияния удачи
+    setbal(chat_id, uid, row(chat_id, uid)[0] + amount)
+    await c.answer(f"💰 Забрано {fmt_num(amount)} 💵 (x{mult:.2f})!")
 
 # ---------------- вебхук / поллинг ----------------
 async def webhook_handler(request: web.Request):
