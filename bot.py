@@ -245,7 +245,15 @@ def lucky_roll(chat, uid, base_win: bool) -> bool:
     luck = get_luck(chat, uid)
     if luck <= 1.0:
         return False
-    save_chance = min(0.95, 1.0 - 1.0 / luck)
+
+    if luck <= 10.0:
+        # От x1 до x10: плавный рост до x2 чаще (при x10 шанс спасения = 50%)
+        boost = 1.0 + (luck - 1.0) / 9.0
+    else:
+        # От x10 до x100: плавный рост от x2 до x5 чаще (при x100 шанс спасения = 80%)
+        boost = 2.0 + min(1.0, (luck - 10.0) / 90.0) * 3.0
+
+    save_chance = 1.0 - (1.0 / boost)
     return random.random() < save_chance
 
 def win(g, mult):
