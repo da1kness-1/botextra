@@ -95,11 +95,23 @@ db.execute(
     """CREATE TABLE IF NOT EXISTS settings(
     key TEXT PRIMARY KEY, val TEXT)"""
 )
+db.execute(
+    """CREATE TABLE IF NOT EXISTS chat_members(
+    chat BIGINT, uid BIGINT,
+    PRIMARY KEY(chat, uid))"""
+)
 
 GLOBAL_CHAT = 0
 MAX_PLAYER_LUCK = 10.0
 LUCK_STEP = 0.2
 LUCK_BASE_PRICE = 50_000
+
+def track_chat_user(chat, uid):
+    if chat and chat != GLOBAL_CHAT and uid:
+        db.execute(
+            "INSERT INTO chat_members (chat, uid) VALUES (%s, %s) ON CONFLICT (chat, uid) DO NOTHING",
+            (chat, uid),
+        )
 
 def get_setting(key: str, default: str) -> str:
     r = db.execute("SELECT val FROM settings WHERE key=?", (key,)).fetchone()
@@ -109,10 +121,12 @@ def set_setting(key: str, val: str):
     db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (key, val))
 
 def row(chat, uid):
+    track_chat_user(chat, uid)
     r = db.execute("SELECT bal, bday FROM users WHERE chat=? AND uid=?", (GLOBAL_CHAT, uid)).fetchone()
     return r if r else (0, "")
 
 def setbal(chat, uid, v):
+    track_chat_user(chat, uid)
     bday = row(GLOBAL_CHAT, uid)[1]
     db.execute("INSERT OR REPLACE INTO users VALUES(?,?,?,?)", (GLOBAL_CHAT, uid, max(0, int(v)), bday))
 
@@ -162,7 +176,7 @@ def reset_daily_sent(chat, uid):
 
 def claim_bonus(chat, uid):
     today = datetime.date.today().isoformat()
-    bal, bday = row(GLOBAL_CHAT, uid)
+    bal, bday = row(chat, uid)
     if bday == today:
         return None
 
@@ -458,6 +472,7 @@ async def adm_save_rules(m: Message):
 @dp.message(Command("start", "menu", "help"))
 @dp.message(F.text.lower().in_({"меню", "📋 меню", "помощь", "правила"}))
 async def cmd_start(m: Message):
+    track_chat_user(m.chat.id, m.from_user.id)
     await m.answer(MENU, reply_markup=get_main_kb(m.from_user.id), parse_mode="HTML")
 
 @dp.message(Command("balance", "bal", "баланс"))
@@ -617,14 +632,21 @@ def top_kb(mode: str) -> InlineKeyboardMarkup:
 
 async def build_top_text(chat_id: int, mode: str) -> str:
     medals = ["🥇", "🥈", "🥉", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"]
-    r = db.execute(
-        "SELECT uid, bal FROM users WHERE chat=? ORDER BY bal DESC LIMIT 10",
-        (GLOBAL_CHAT,),
-    ).fetchall()
     if mode == "world":
         title = "🌍 <b>ТОП МИРА · ВСЕ ЧАТЫ БОТА</b>"
+        r = db.execute(
+            "SELECT uid, bal FROM users WHERE chat=? ORDER BY bal DESC LIMIT 10",
+            (GLOBAL_CHAT,),
+        ).fetchall()
     else:
         title = "🏆 <b>ТОП БОГАЧЕЙ ЧАТА</b>"
+        r = db.execute(
+            """SELECT u.uid, u.bal FROM users u
+               JOIN chat_members cm ON u.uid = cm.uid
+               WHERE u.chat=? AND cm.chat=?
+               ORDER BY u.bal DESC LIMIT 10""",
+            (GLOBAL_CHAT, chat_id),
+        ).fetchall()
 
     if not r:
         return f"{title}\n<blockquote>Пока пусто. Сделай первую ставку!</blockquote>"
@@ -646,11 +668,13 @@ async def build_top_text(chat_id: int, mode: str) -> str:
 @dp.message(Command("top", "топ"))
 @dp.message(F.text.lower().in_({"топ", "🏆 топ", "топ чата"}))
 async def cmd_top(m: Message):
+    track_chat_user(m.chat.id, m.from_user.id)
     text = await build_top_text(m.chat.id, "chat")
     await m.answer(text, reply_markup=top_kb("chat"), parse_mode="HTML")
 
 @dp.message(F.text.lower().in_({"топ мира", "мировой топ", "🌍 топ мира"}))
 async def cmd_top_world(m: Message):
+    track_chat_user(m.chat.id, m.from_user.id)
     text = await build_top_text(m.chat.id, "world")
     await m.answer(text, reply_markup=top_kb("world"), parse_mode="HTML")
 
