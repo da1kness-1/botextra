@@ -209,7 +209,7 @@ def get_main_kb(uid: int) -> ReplyKeyboardMarkup:
     ]
     if is_admin(uid):
         rows.append([KeyboardButton(text="👑 Админ")])
-    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True, is_persistent=True)
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True, is_persistent=False)
 
 def admin_inline_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
