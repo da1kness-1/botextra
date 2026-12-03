@@ -224,7 +224,7 @@ MENU = (
     "💵 <code>б</code> / <code>баланс</code> — профиль и лимит\n"
     "🎁 <code>бонус</code> — ежедневная награда (до 1 000 000 💵)\n"
     "🍀 <code>удача</code> — прокачка множителя выигрышей\n"
-    "💸 <code>перевод 5000</code> — отправить игроку (ответом)\n"
+    "💸 <code>п [сумма]</code> / <code>п[сумма]</code> — перевести игроку (ответом)\n"
     "🏆 <code>топ</code> · 🌍 <code>топ мира</code> — рейтинги богачей"
     "</blockquote>\n\n"
     "🎮 <b>Мини-игры</b>\n"
@@ -482,15 +482,23 @@ async def cmd_bal(m: Message):
         parse_mode="HTML",
     )
 
-@dp.message(F.text.regexp(r"(?i)^перевод\s+([\d\s.,]+)$"))
+@dp.message(lambda m: m.text and (
+    m.text.strip().lower().startswith("п ")
+    or (
+        len(m.text.strip()) > 1
+        and m.text.strip().lower()[0] == "п"
+        and m.text.strip()[1:].lstrip().replace(" ", "").replace(".", "").replace(",", "").isdigit()
+    )
+))
 async def cmd_transfer(m: Message):
     if not m.reply_to_message or m.reply_to_message.from_user.is_bot:
-        return await m.answer("❌ Ответь (Reply) на сообщение игрока, которому хочешь перевести монеты.")
+        return await m.answer("❌ Ответь (Reply) на сообщение игрока, которому хочешь перевести монеты (например: <code>п 5000</code>).", parse_mode="HTML")
     target = m.reply_to_message.from_user
     if target.id == m.from_user.id:
         return await m.answer("❌ Нельзя переводить самому себе.")
 
-    raw_amt = "".join(ch for ch in m.text.split(maxsplit=1)[1] if ch.isdigit())
+    num_part = m.text.strip()[1:]
+    raw_amt = "".join(ch for ch in num_part if ch.isdigit())
     if not raw_amt:
         return
     amount = int(raw_amt)
