@@ -30,9 +30,6 @@ def is_admin(uid: int) -> bool:
 
 # ---------------- база ----------------
 DB_PATH = os.environ.get("DB_PATH", "game.db")
-def fmt_num(n: int) -> str:
-    return f"{int(n):,}".replace(",", " ")
-
 db = sqlite3.connect(DB_PATH)
 db.execute("""CREATE TABLE IF NOT EXISTS users(
  chat INTEGER, uid INTEGER, bal INTEGER, bday TEXT,
@@ -43,10 +40,42 @@ db.execute("""CREATE TABLE IF NOT EXISTS transfers(
 db.execute("""CREATE TABLE IF NOT EXISTS luck(
  chat INTEGER, uid INTEGER, mult REAL DEFAULT 1.0,
  PRIMARY KEY(chat, uid))""")
-db.commit()
 db.execute("""CREATE TABLE IF NOT EXISTS settings(
  key TEXT PRIMARY KEY, val TEXT)""")
 db.commit()
+
+GLOBAL_CHAT = 0
+MAX_PLAYER_LUCK = 10.0
+LUCK_STEP = 0.2
+LUCK_BASE_PRICE = 50_000
+
+def migrate_to_global():
+    """Переносит старые данные из отдельных чатов в единый глобальный профиль."""
+    old_users = db.execute("SELECT uid, MAX(bal), MAX(bday) FROM users WHERE chat != 0 GROUP BY uid").fetchall()
+    for uid, max_bal, max_bday in old_users:
+        cur = db.execute("SELECT bal, bday FROM users WHERE chat=0 AND uid=?", (uid,)).fetchone()
+        if not cur:
+            db.execute("INSERT INTO users VALUES(?,?,?,?)", (GLOBAL_CHAT, uid, max_bal or 0, max_bday or ""))
+        else:
+            db.execute(
+                "UPDATE users SET bal=?, bday=? WHERE chat=0 AND uid=?",
+                (max(cur[0], max_bal or 0), max(cur[1], max_bday or ""), uid),
+            )
+
+    old_luck = db.execute("SELECT uid, MAX(mult) FROM luck WHERE chat != 0 GROUP BY uid").fetchall()
+    for uid, max_mult in old_luck:
+        cur = db.execute("SELECT mult FROM luck WHERE chat=0 AND uid=?", (uid,)).fetchone()
+        if not cur:
+            db.execute("INSERT INTO luck VALUES(?,?,?)", (GLOBAL_CHAT, uid, max_mult or 1.0))
+        else:
+            db.execute("UPDATE luck SET mult=? WHERE chat=0 AND uid=?", (max(cur[0], max_mult or 1.0), uid))
+
+    db.execute("DELETE FROM users WHERE chat != 0")
+    db.execute("DELETE FROM luck WHERE chat != 0")
+    db.execute("DELETE FROM transfers WHERE chat != 0")
+    db.commit()
+
+migrate_to_global()
 
 def get_setting(key: str, default: str) -> str:
     r = db.execute("SELECT val FROM settings WHERE key=?", (key,)).fetchone()
@@ -58,35 +87,31 @@ def set_setting(key: str, val: str):
 
 def row(chat, uid):
     r = db.execute("SELECT bal, bday FROM users WHERE chat=? AND uid=?",
-                   (chat, uid)).fetchone()
+                   (GLOBAL_CHAT, uid)).fetchone()
     return r if r else (0, "")
 
 def setbal(chat, uid, v):
-    bday = row(chat, uid)[1]
-    db.execute("INSERT OR REPLACE INTO users VALUES(?,?,?,?)", (chat, uid, max(0, v), bday))
+    bday = row(GLOBAL_CHAT, uid)[1]
+    db.execute("INSERT OR REPLACE INTO users VALUES(?,?,?,?)", (GLOBAL_CHAT, uid, max(0, int(v)), bday))
     db.commit()
-
-
-MAX_PLAYER_LUCK = 10.0
-LUCK_STEP = 0.2
-LUCK_BASE_PRICE = 50_000
 
 def fmt_luck(mult: float) -> str:
     return f"{mult:g}"
 
+def fmt_num(n: int) -> str:
+    return f"{int(n):,}".replace(",", " ")
+
 def get_luck(chat, uid) -> float:
-    r = db.execute("SELECT mult FROM luck WHERE chat=? AND uid=?", (chat, uid)).fetchone()
+    r = db.execute("SELECT mult FROM luck WHERE chat=? AND uid=?", (GLOBAL_CHAT, uid)).fetchone()
     return round(float(r[0]), 2) if r else 1.0
 
 def set_luck(chat, uid, mult: float):
-    db.execute("INSERT OR REPLACE INTO luck VALUES(?,?,?)", (chat, uid, round(max(1.0, float(mult)), 2)))
+    db.execute("INSERT OR REPLACE INTO luck VALUES(?,?,?)", (GLOBAL_CHAT, uid, round(max(1.0, float(mult)), 2)))
     db.commit()
 
 def get_luck_upgrade_info(cur_luck: float):
-    """Возвращает (следующая_удача, цена) или (None, None), если достигнут потолок 10x."""
     if cur_luck >= MAX_PLAYER_LUCK:
         return None, None
-    # Считаем сколько шагов по 0.2 уже сделано от 1.0
     level = max(0, round((cur_luck - 1.0) / LUCK_STEP))
     next_luck = round(min(MAX_PLAYER_LUCK, 1.0 + (level + 1) * LUCK_STEP), 1)
     price = LUCK_BASE_PRICE * (2 ** level)
@@ -95,45 +120,46 @@ def get_luck_upgrade_info(cur_luck: float):
 def get_transfer_info(chat, uid):
     today = datetime.date.today().isoformat()
     r = db.execute("SELECT tday, sent, unlimited FROM transfers WHERE chat=? AND uid=?",
-                   (chat, uid)).fetchone()
+                   (GLOBAL_CHAT, uid)).fetchone()
     if not r:
         return today, 0, 0
     tday, sent, unlimited = r
     if tday != today:
         sent = 0
         db.execute("INSERT OR REPLACE INTO transfers VALUES(?,?,?,?,?)",
-                   (chat, uid, today, 0, unlimited))
+                   (GLOBAL_CHAT, uid, today, 0, unlimited))
         db.commit()
     return today, sent, unlimited
 
 def add_transfer_sent(chat, uid, amount):
-    today, sent, unlimited = get_transfer_info(chat, uid)
+    today, sent, unlimited = get_transfer_info(GLOBAL_CHAT, uid)
     db.execute("INSERT OR REPLACE INTO transfers VALUES(?,?,?,?,?)",
-               (chat, uid, today, sent + amount, unlimited))
+               (GLOBAL_CHAT, uid, today, sent + amount, unlimited))
     db.commit()
 
 def set_unlimited(chat, uid, flag: int):
-    today, sent, _ = get_transfer_info(chat, uid)
+    today, sent, _ = get_transfer_info(GLOBAL_CHAT, uid)
     db.execute("INSERT OR REPLACE INTO transfers VALUES(?,?,?,?,?)",
-               (chat, uid, today, sent, flag))
+               (GLOBAL_CHAT, uid, today, sent, flag))
     db.commit()
 
 def reset_daily_sent(chat, uid):
-    today, _, unlimited = get_transfer_info(chat, uid)
+    today, _, unlimited = get_transfer_info(GLOBAL_CHAT, uid)
     db.execute("INSERT OR REPLACE INTO transfers VALUES(?,?,?,?,?)",
-               (chat, uid, today, 0, unlimited))
+               (GLOBAL_CHAT, uid, today, 0, unlimited))
     db.commit()
 
 def claim_bonus(chat, uid):
     today = datetime.date.today().isoformat()
-    bal, bday = row(chat, uid)
+    bal, bday = row(GLOBAL_CHAT, uid)
     if bday == today:
         return None
     amount = 50000 if bal == 0 else 5000
     db.execute("INSERT OR REPLACE INTO users VALUES(?,?,?,?)",
-               (chat, uid, bal + amount, today))
+               (GLOBAL_CHAT, uid, bal + amount, today))
     db.commit()
     return amount
+
 # ---------------- быстрое меню на / ----------------
 async def setup_bot_commands():
     commands = [
