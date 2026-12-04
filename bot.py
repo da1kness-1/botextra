@@ -1458,7 +1458,7 @@ async def _safe_edit_final(msg, text: str):
         except Exception as e:
             err_str = str(e)
             if "RetryAfter" in err_str or "Too Many Requests" in err_str:
-                await asyncio.sleep(3)
+                await asyncio.sleep(4)
             else:
                 break
     try:
@@ -1468,8 +1468,8 @@ async def _safe_edit_final(msg, text: str):
 
 async def _run_crash_round(chat_id: int, lobby: dict):
     msg = lobby["msg"]
-    for sec in range(14, 0, -1):
-        await asyncio.sleep(1)
+    for sec in range(12, 0, -3):
+        await asyncio.sleep(3)
         if CRASH_LOBBIES.get(chat_id) is not lobby:
             return
         lobby["sec_left"] = sec
@@ -1478,7 +1478,7 @@ async def _run_crash_round(chat_id: int, lobby: dict):
         except Exception:
             pass
 
-    await asyncio.sleep(1)
+    await asyncio.sleep(3)
     if CRASH_LOBBIES.get(chat_id) is not lobby:
         return
 
@@ -1500,7 +1500,7 @@ async def _run_crash_round(chat_id: int, lobby: dict):
 
     cur = 1.00
     while cur < 100.00:
-        await asyncio.sleep(1.3)
+        await asyncio.sleep(1.8)
         if CRASH_LOBBIES.get(chat_id) is not lobby:
             return
 
@@ -1511,9 +1511,9 @@ async def _run_crash_round(chat_id: int, lobby: dict):
             return
 
         if cur < 5.00:
-            step = 0.20
+            step = 0.25
         elif cur < 20.00:
-            step = 1.00
+            step = 1.25
         else:
             step = 5.00
 
