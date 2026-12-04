@@ -1190,10 +1190,9 @@ async def cmd_cube_big(m: Message):
         await status_msg.edit_text(f"🎲 Выпало {dice}. Не угадал!\n❌ Ставка {bet} 💵 сгорела.")
 
 # ---------------- РУЛЕТКА ----------------
-# ---------------- РУЛЕТКА ----------------
 @dp.message(F.text.lower() == "лог")
 async def cmd_roul_log(m: Message):
-    lines = ["🎡 𝗥𝗢𝗨𝗟𝗘𝗧𝗧𝗘 · ЛОГ ВЫПАДЕНИЙ", "┏━━━━━━━━━━━━━━━━━━━━━━━"]
+    rows = []
     for i in range(1, 11):
         n = random.randint(0, 36)
         if n == 0:
@@ -1202,9 +1201,13 @@ async def cmd_roul_log(m: Message):
             icon, color_name = "🔴", "Красное"
         else:
             icon, color_name = "⚫", "Чёрное"
-        lines.append(f"┃ {i:>2}. {icon} {n:<2} ({color_name})")
-    lines.append("┗━━━━━━━━━━━━━━━━━━━━━━━")
-    await m.answer("\n".join(lines))
+        rows.append(f"{i}. {icon} <b>{n}</b> ({color_name})")
+
+    await m.answer(
+        "🎡 <b>ROULETTE · ЛОГ ВЫПАДЕНИЙ</b>\n"
+        "<blockquote>" + "\n".join(rows) + "</blockquote>",
+        parse_mode="HTML",
+    )
 
 @dp.message(F.text.regexp(r"(?i)^рул\s+(\d+)\s+(\S+)$"))
 async def cmd_roul(m: Message):
@@ -1230,9 +1233,12 @@ async def cmd_roul(m: Message):
         try:
             num = int(target)
         except ValueError:
-            return await m.answer("Ставь: `к`, `ч`, `з` или число `0–36`.")
+            return await m.answer(
+                "Ставь: <code>к</code>, <code>ч</code>, <code>з</code> или число <code>0–36</code>.",
+                parse_mode="HTML",
+            )
         if not 0 <= num <= 36:
-            return await m.answer("Число должно быть от 0 до 36.")
+            return await m.answer("Число должно быть от <b>0</b> до <b>36</b>.", parse_mode="HTML")
         bet_type = "num"
         bet_label = f"🎯 Число {num}"
         mult = 36.0
@@ -1271,12 +1277,13 @@ async def cmd_roul(m: Message):
     if won:
         amount = win(g, mult)
         await m.answer(
-            f"🎡 𝗥𝗢𝗨𝗟𝗘𝗧𝗧𝗘 · ПОБЕДА!\n"
-            f"┏━━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"┃ 🎯 Ставка: {fmt_num(bet)} 💵 на {bet_label}\n"
-            f"┃ 🎲 Выпало: {color_icon} {landed} ({color_text})\n"
-            f"┃ 🏆 Забрал: {win_text(g['chat'], g['uid'], amount)}\n"
-            f"┗━━━━━━━━━━━━━━━━━━━━━━━"
+            f"🎡 <b>ROULETTE · ПОБЕДА!</b>\n"
+            f"<blockquote>"
+            f"🎯 Ставка: <b>{fmt_num(bet)} 💵</b> на {bet_label}\n"
+            f"🎲 Выпало: {color_icon} <b>{landed}</b> ({color_text})\n"
+            f"🏆 Забрал: <b>{win_text(g['chat'], g['uid'], amount)}</b>"
+            f"</blockquote>",
+            parse_mode="HTML",
         )
     else:
         lose(g)
@@ -1288,12 +1295,13 @@ async def cmd_roul(m: Message):
         except Exception:
             pass
         await status_msg.edit_text(
-            f"🎡 𝗥𝗢𝗨𝗟𝗘𝗧𝗧𝗘 · ПРОИГРЫШ\n"
-            f"┏━━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"┃ 🎯 Ставка: {fmt_num(bet)} 💵 на {bet_label}\n"
-            f"┃ 🎲 Выпало: {color_icon} {landed} ({color_text})\n"
-            f"┃ ❌ Ставка {fmt_num(bet)} 💵 сгорела.\n"
-            f"┗━━━━━━━━━━━━━━━━━━━━━━━"
+            f"🎡 <b>ROULETTE · ПРОИГРЫШ</b>\n"
+            f"<blockquote>"
+            f"🎯 Ставка: <b>{fmt_num(bet)} 💵</b> на {bet_label}\n"
+            f"🎲 Выпало: {color_icon} <b>{landed}</b> ({color_text})\n"
+            f"❌ Ставка <b>{fmt_num(bet)} 💵</b> сгорела."
+            f"</blockquote>",
+            parse_mode="HTML",
         )
 
 # ------------------- КАЗИНО (АНИМИРОВАННЫЙ 🎰) -------------------
