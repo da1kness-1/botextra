@@ -1097,7 +1097,7 @@ async def cb_hit(c: CallbackQuery):
         GAMES.pop(gid, None)
         return await c.message.edit_text(
             format_table(g, reveal_dealer=True)
-            + f"\n💥 <b>ПЕРЕБОР ({t} > 21)!</b>\n❌ Ставка <b>{fmt_num(g['bet'])} 💵</b> сгорела.",
+            + f"\n💀 <b>ПЕРЕБОР ({t} > 21)!</b>\n❌ Ставка <b>{fmt_num(g['bet'])} 💵</b> сгорела.",
             parse_mode="HTML",
         )
 
@@ -1176,7 +1176,7 @@ async def cb_stand(c: CallbackQuery):
     pt, dt = total(g["player"]), total(g["dealer"])
     if dt > 21:
         amount = win(g, 4.0)
-        res = f"💥 <b>У дилера перебор ({dt})!</b>\n🎉 Ты победил! Забрал <b>{win_text(g['chat'], g['uid'], amount)}</b>"
+        res = f"☠️ <b>У дилера перебор ({dt})!</b>\n🎉 Ты победил! Забрал <b>{win_text(g['chat'], g['uid'], amount)}</b>"
     elif pt > dt:
         amount = win(g, 4.0)
         res = f"🏆 <b>Победа ({pt} против {dt})!</b>\n🎉 Забрал <b>{win_text(g['chat'], g['uid'], amount)}</b>"
