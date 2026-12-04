@@ -1450,6 +1450,22 @@ async def cmd_crash_join(m: Message):
                 pass
     except Exception as e:
         await m.reply(f"⚠️ Ошибка при ставке: {e}")
+async def _safe_edit_final(msg, text: str):
+    for attempt in range(3):
+        try:
+            await msg.edit_text(text, parse_mode="HTML")
+            return
+        except Exception as e:
+            err_str = str(e)
+            if "RetryAfter" in err_str or "Too Many Requests" in err_str:
+                await asyncio.sleep(3)
+            else:
+                break
+    try:
+        await msg.answer(text, parse_mode="HTML")
+    except Exception:
+        pass
+
 async def _run_crash_round(chat_id: int, lobby: dict):
     msg = lobby["msg"]
     for sec in range(14, 0, -1):
@@ -1468,10 +1484,7 @@ async def _run_crash_round(chat_id: int, lobby: dict):
 
     if not lobby["players"]:
         CRASH_LOBBIES.pop(chat_id, None)
-        try:
-            await msg.edit_text("❌ <b>CRASH · Раунд отменён</b> (никто не сделал ставку).", parse_mode="HTML")
-        except Exception:
-            pass
+        await _safe_edit_final(msg, "❌ <b>CRASH · Раунд отменён</b> (никто не сделал ставку).")
         return
 
     lobby["state"] = "flying"
@@ -1485,19 +1498,16 @@ async def _run_crash_round(chat_id: int, lobby: dict):
     except Exception:
         pass
 
-    # Идём строго по +0.20x (1.00 -> 1.20 -> 1.40 -> 1.60 ...), после x5.00 ускоряем шаг
     cur = 1.00
     while cur < 100.00:
-        await asyncio.sleep(1.2)
+        await asyncio.sleep(1.3)
         if CRASH_LOBBIES.get(chat_id) is not lobby:
             return
 
         if all(p["cashed_mult"] is not None for p in lobby["players"].values()):
+            lobby["state"] = "ended"
             CRASH_LOBBIES.pop(chat_id, None)
-            try:
-                await msg.edit_text(render_crash_end(lobby, crash_at), parse_mode="HTML")
-            except Exception:
-                pass
+            await _safe_edit_final(msg, render_crash_end(lobby, crash_at))
             return
 
         if cur < 5.00:
@@ -1509,14 +1519,11 @@ async def _run_crash_round(chat_id: int, lobby: dict):
 
         nxt = round(min(100.00, cur + step), 2)
 
-        # Если точка взрыва попала на этот шаг (например, 1.00 или 1.20) — взрываем на этом значении
         if crash_at <= nxt:
+            lobby["state"] = "ended"
             CRASH_LOBBIES.pop(chat_id, None)
             real_crash = nxt if crash_at > cur else round(crash_at, 2)
-            try:
-                await msg.edit_text(render_crash_end(lobby, real_crash), parse_mode="HTML")
-            except Exception:
-                pass
+            await _safe_edit_final(msg, render_crash_end(lobby, real_crash))
             return
 
         cur = nxt
@@ -1526,6 +1533,7 @@ async def _run_crash_round(chat_id: int, lobby: dict):
         except Exception:
             pass
 
+    lobby["state"] = "ended"
     CRASH_LOBBIES.pop(chat_id, None)
     for uid, p in lobby["players"].items():
         if p["cashed_mult"] is None:
@@ -1534,10 +1542,7 @@ async def _run_crash_round(chat_id: int, lobby: dict):
             p["won_amount"] = amount
             setbal(chat_id, uid, row(chat_id, uid)[0] + amount)
 
-    try:
-        await msg.edit_text(render_crash_end(lobby, 100.0, max_reached=True), parse_mode="HTML")
-    except Exception:
-        pass
+    await _safe_edit_final(msg, render_crash_end(lobby, 100.0, max_reached=True))
 
 @dp.message(lambda m: m.text and m.text.strip().lower() in {"краш", "краж", "/crash"})
 async def cmd_crash_multi(m: Message):
@@ -1619,6 +1624,11 @@ async def cb_crash_multi_cash(c: CallbackQuery):
 
     setbal(chat_id, uid, row(chat_id, uid)[0] + amount)
     await c.answer(f"💰 Забрано {fmt_num(amount)} 💵 (x{mult:.2f})!")
+
+    if all(pl["cashed_mult"] is not None for pl in lobby["players"].values()):
+        lobby["state"] = "ended"
+        CRASH_LOBBIES.pop(chat_id, None)
+        await _safe_edit_final(lobby["msg"], render_crash_end(lobby, lobby["crash_at"]))
 
 # ---------------- вебхук / поллинг ----------------
 async def webhook_handler(request: web.Request):
