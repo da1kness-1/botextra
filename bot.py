@@ -1021,18 +1021,48 @@ def format_table(g, reveal_dealer: bool = False) -> str:
         f"</blockquote>"
     )
 
+def roll_21_outcome() -> str:
+    r = random.random()
+    if r < 0.50:
+        return "win"   # 50% победа
+    elif r < 0.60:
+        return "draw"  # 10% ничья
+    return "lose"      # 40% проигрыш
+
+def draw_smart_card(deck: list[str], hand: list[str], want_safe: bool) -> str:
+    if not deck:
+        return None
+    if want_safe:
+        safe = [c for c in deck if total(hand + [c]) <= 21]
+        if safe:
+            chosen = random.choice(safe)
+            deck.remove(chosen)
+            return chosen
+    return deck.pop()
+
 @dp.message(F.text.regexp(r"(?i)^(21|блэкджек|бж)\s+(\d+)$"))
 async def cmd_cards(m: Message):
     bet = int(m.text.split()[1])
     if not await check_bet(m, bet):
         return
     mode = "bj" if m.text.lower().startswith(("блэкджек", "бж")) else "21"
+    outcome = roll_21_outcome()
     deck = new_deck()
     random.shuffle(deck)
+
     player = [deck.pop(), deck.pop()]
+    if outcome != "win" and total(player) == 21:
+        deck.append(player.pop())
+        random.shuffle(deck)
+        non_ten = [c for c in deck if card_value(c) < 10]
+        if non_ten:
+            c = random.choice(non_ten)
+            deck.remove(c)
+            player.append(c)
+
     dealer = [deck.pop()]
     gid = new_game(m.chat.id, m.from_user.id, "cards", bet,
-                   deck=deck, player=player, dealer=dealer, mode=mode)
+                   deck=deck, player=player, dealer=dealer, mode=mode, outcome=outcome)
     g = GAMES[gid]
     spend(m, bet)
 
@@ -1058,7 +1088,9 @@ async def cb_hit(c: CallbackQuery):
     if not g["deck"]:
         return await c.answer("Колода кончилась.")
 
-    g["player"].append(g["deck"].pop())
+    want_safe = (g["outcome"] == "win" and total(g["player"]) <= 19)
+    card = draw_smart_card(g["deck"], g["player"], want_safe)
+    g["player"].append(card)
     t = total(g["player"])
 
     if t > 21:
@@ -1091,8 +1123,56 @@ async def cb_stand(c: CallbackQuery):
     if g["uid"] != c.from_user.id:
         return await c.answer("Это не твоя игра ❌", show_alert=True)
 
-    while total(g["dealer"]) < 17 and g["deck"]:
-        g["dealer"].append(g["deck"].pop())
+    pt = total(g["player"])
+    outcome = g["outcome"]
+
+    if outcome == "win":
+        while total(g["dealer"]) < 17 and g["deck"]:
+            candidates = [x for x in g["deck"] if total(g["dealer"] + [x]) > 21 or total(g["dealer"] + [x]) < pt]
+            if candidates:
+                chosen = random.choice(candidates)
+                g["deck"].remove(chosen)
+                g["dealer"].append(chosen)
+            else:
+                g["dealer"].append(g["deck"].pop())
+
+    elif outcome == "draw" and pt >= 17:
+        while total(g["dealer"]) < pt and g["deck"]:
+            needed = pt - total(g["dealer"])
+            exact = [x for x in g["deck"] if card_value(x) == needed]
+            if exact:
+                chosen = random.choice(exact)
+                g["deck"].remove(chosen)
+                g["dealer"].append(chosen)
+                break
+            under = [x for x in g["deck"] if total(g["dealer"] + [x]) < pt]
+            if under:
+                chosen = random.choice(under)
+                g["deck"].remove(chosen)
+                g["dealer"].append(chosen)
+            else:
+                g["dealer"].append(g["deck"].pop())
+                break
+
+    elif outcome == "lose":
+        while (total(g["dealer"]) < 17 or total(g["dealer"]) <= pt) and total(g["dealer"]) < 21 and g["deck"]:
+            safe_win = [x for x in g["deck"] if pt < total(g["dealer"] + [x]) <= 21]
+            if safe_win:
+                chosen = random.choice(safe_win)
+                g["deck"].remove(chosen)
+                g["dealer"].append(chosen)
+                break
+            safe_any = [x for x in g["deck"] if total(g["dealer"] + [x]) <= 21]
+            if safe_any:
+                chosen = random.choice(safe_any)
+                g["deck"].remove(chosen)
+                g["dealer"].append(chosen)
+            else:
+                g["dealer"].append(g["deck"].pop())
+                break
+    else:
+        while total(g["dealer"]) < 17 and g["deck"]:
+            g["dealer"].append(g["deck"].pop())
 
     pt, dt = total(g["player"]), total(g["dealer"])
     if dt > 21:
