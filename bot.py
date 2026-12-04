@@ -1023,11 +1023,11 @@ def format_table(g, reveal_dealer: bool = False) -> str:
 
 def roll_21_outcome() -> str:
     r = random.random()
-    if r < 0.50:
-        return "win"   # 50% победа
-    elif r < 0.60:
+    if r < 0.30:
+        return "win"   # 30% победа
+    elif r < 0.40:
         return "draw"  # 10% ничья
-    return "lose"      # 40% проигрыш
+    return "lose"      # 60% проигрыш
 
 def draw_smart_card(deck: list[str], hand: list[str], want_safe: bool) -> str:
     if not deck:
@@ -1076,7 +1076,6 @@ async def cmd_cards(m: Message):
         )
 
     await m.answer(format_table(g), reply_markup=card_kb(gid), parse_mode="HTML")
-
 @dp.callback_query(F.data.startswith("cd|"))
 async def cb_hit(c: CallbackQuery):
     gid = c.data.split("|")[1]
