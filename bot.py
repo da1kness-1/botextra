@@ -464,7 +464,7 @@ async def adm_save_rules(m: Message):
     txt = m.text.strip()
     if txt.lower() == "отмена":
         ADMIN_WAIT_RULES.discard(uid)
-        return await m.answer("❌ Изменение правил отменено."
+        return await m.answer("❌ Изменение правил отменено.")
     if txt.lower() == "сброс":
         set_setting("menu_text", MENU)
         ADMIN_WAIT_RULES.discard(uid)
