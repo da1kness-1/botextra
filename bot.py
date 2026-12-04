@@ -468,11 +468,11 @@ async def adm_save_rules(m: Message):
     if txt.lower() == "сброс":
         set_setting("menu_text", MENU)
         ADMIN_WAIT_RULES.discard(uid)
-        return await m.answer("✅ Правила сброшены к стандартным!"
+        return await m.answer("✅ Правила сброшены к стандартным!")
 
     set_setting("menu_text", m.text)
     ADMIN_WAIT_RULES.discard(uid)
-    await m.answer("✅ Новые правила сохранены и уже отображаются игрокам!"
+    await m.answer("✅ Новые правила сохранены и уже отображаются игрокам!")
 
 @dp.message(Command("start", "menu", "help"))
 @dp.message(F.text.lower().in_({"меню", "📋 меню", "помощь", "правила"}))
