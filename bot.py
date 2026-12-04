@@ -1445,8 +1445,8 @@ async def cmd_crash_join(m: Message):
         await m.reply(f"⚠️ Ошибка при ставке: {e}")
 async def _run_crash_round(chat_id: int, lobby: dict):
     msg = lobby["msg"]
-    for sec in range(25, 0, -5):
-        await asyncio.sleep(5)
+    for sec in range(14, 0, -1):
+        await asyncio.sleep(1)
         if CRASH_LOBBIES.get(chat_id) is not lobby:
             return
         lobby["sec_left"] = sec
@@ -1455,7 +1455,7 @@ async def _run_crash_round(chat_id: int, lobby: dict):
         except Exception:
             pass
 
-    await asyncio.sleep(5)
+    await asyncio.sleep(1)
     if CRASH_LOBBIES.get(chat_id) is not lobby:
         return
 
@@ -1544,7 +1544,7 @@ async def cmd_crash_multi(m: Message):
     lobby = {
         "chat": chat_id,
         "state": "waiting",
-        "sec_left": 30,
+        "sec_left": 15,
         "players": {},
         "cur_mult": 1.00,
         "crash_at": gen_crash_point(),
@@ -1552,7 +1552,7 @@ async def cmd_crash_multi(m: Message):
     }
     CRASH_LOBBIES[chat_id] = lobby
 
-    msg = await m.answer(render_crash_lobby(lobby, 30), reply_markup=crash_lobby_kb(chat_id), parse_mode="HTML")
+    msg = await m.answer(render_crash_lobby(lobby, 15), reply_markup=crash_lobby_kb(chat_id), parse_mode="HTML")
     lobby["msg"] = msg
 
     asyncio.create_task(_run_crash_round(chat_id, lobby))
