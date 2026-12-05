@@ -293,7 +293,7 @@ async def setup_bot_commands():
     ]
     await bot.set_my_commands(commands)
 
-# ------------------- общие -------------------
+# ------------------- общие (Часть 1: Клавиатуры, меню и игровые помощники) -------------------
 GAMES = {}
 
 def get_main_kb(uid: int) -> ReplyKeyboardMarkup:
@@ -392,7 +392,7 @@ def win_text(chat, uid, amount: int) -> str:
     return f"+{fmt_num(amount)} 💵!"
 
 def lose(g):
-    setbal(g["chat"], g["uid"], row(g["chat"], g["uid"])[0])
+    track_chat_user(g["chat"], g["uid"])
 
 async def check_bet(m: Message, bet: int) -> bool:
     if bet <= 0:
@@ -400,12 +400,172 @@ async def check_bet(m: Message, bet: int) -> bool:
         return False
     bal = row(m.chat.id, m.from_user.id)[0]
     if bal < bet:
-        await m.answer(f"Не хватает 💵. Баланс: {fmt_num(bal)} (напиши `бонус`).")
+        await m.answer(
+            f"Не хватает 💵. Баланс: <b>{fmt_num(bal)}</b> (напиши <code>бонус</code>).",
+            parse_mode="HTML",
+        )
         return False
     return True
 
 def spend(m: Message, bet: int):
     setbal(m.chat.id, m.from_user.id, row(m.chat.id, m.from_user.id)[0] - bet)
+
+# ------------------- общие (Часть 2: Меню, баланс, бонус, удача и переводы) -------------------
+@dp.message(Command("start", "help"))
+@dp.message(F.text.lower().in_({"меню", "📋 меню", "помощь", "правила"}))
+async def cmd_start(m: Message):
+    track_chat_user(m.chat.id, m.from_user.id)
+    kb = get_main_kb(m.from_user.id) if m.chat.type == "private" else None
+    await m.answer(get_setting("menu_text", MENU), reply_markup=kb, parse_mode="HTML")
+
+@dp.message(Command("balance"))
+@dp.message(F.text.lower().in_({"б", "баланс", "💵 баланс"}))
+async def cmd_balance(m: Message):
+    uid = m.from_user.id
+    chat = m.chat.id
+    bal = row(chat, uid)[0]
+    luck = get_luck(chat, uid)
+    u_title, extra_lim = get_shop_profile(uid)
+    _, sent, unlimited = get_transfer_info(chat, uid)
+
+    total_lim = DAILY_TRANSFER_LIMIT + extra_lim
+    left_lim = "Безлимит ♾" if unlimited else f"{fmt_num(max(0, total_lim - sent))} / {fmt_num(total_lim)} 💵"
+    title_line = f"🏷 Титул: {format_title_html(u_title)}\n" if u_title else ""
+
+    await m.answer(
+        f"💼 <b>ПРОФИЛЬ · {html.escape(m.from_user.first_name or 'Игрок')}</b>\n"
+        f"<blockquote>"
+        f"{title_line}"
+        f"💵 Баланс: <b>{fmt_num(bal)} 💵</b>\n"
+        f"🍀 Удача: <b>x{fmt_luck(luck)}</b>\n"
+        f"💸 Остаток лимита переводов: <b>{left_lim}</b>"
+        f"</blockquote>",
+        parse_mode="HTML",
+    )
+
+@dp.message(Command("bonus"))
+@dp.message(F.text.lower().in_({"бонус", "🎁 бонус"}))
+async def cmd_bonus(m: Message):
+    amount = claim_bonus(m.chat.id, m.from_user.id)
+    if amount is None:
+        return await m.answer("⏳ Ты уже забирал ежедневный бонус сегодня! Возвращайся завтра.")
+    new_bal = row(m.chat.id, m.from_user.id)[0]
+    await m.answer(
+        f"🎁 <b>ЕЖЕДНЕВНЫЙ БОНУС ПОЛУЧЕН!</b>\n"
+        f"<blockquote>"
+        f"💵 Начислено: <b>+{fmt_num(amount)} 💵</b>\n"
+        f"💰 Твой баланс: <b>{fmt_num(new_bal)} 💵</b>"
+        f"</blockquote>",
+        parse_mode="HTML",
+    )
+
+def luck_kb(uid: int, price: int | None) -> InlineKeyboardMarkup | None:
+    if price is None:
+        return None
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f"🍀 Улучшить удачу ({fmt_num(price)} 💵)", callback_data=f"lckup|{uid}")]
+    ])
+
+def render_luck_text(chat: int, uid: int) -> tuple[str, InlineKeyboardMarkup | None]:
+    bal = row(chat, uid)[0]
+    cur_luck = get_luck(chat, uid)
+    next_luck, price = get_luck_upgrade_info(cur_luck)
+    if next_luck is None:
+        text = (
+            f"🍀 <b>УДАЧА · МАКСИМУМ</b>\n"
+            f"<blockquote>"
+            f"✨ Текущий множитель: <b>x{fmt_luck(cur_luck)}</b>\n"
+            f"🏆 Достигнут максимальный уровень удачи для игрока!"
+            f"</blockquote>"
+        )
+        return text, None
+
+    text = (
+        f"🍀 <b>ПРОКАЧКА УДАЧИ</b>\n"
+        f"<blockquote>"
+        f"✨ Текущая удача: <b>x{fmt_luck(cur_luck)}</b>\n"
+        f"⬆️ Следующий уровень: <b>x{fmt_luck(next_luck)}</b>\n"
+        f"🏷 Стоимость улучшения: <b>{fmt_num(price)} 💵</b>\n"
+        f"💡 <i>Удача увеличивает выигрыши и даёт шанс спасти ставку при проигрыше!</i>"
+        f"</blockquote>\n"
+        f"💵 Твой баланс: <b>{fmt_num(bal)} 💵</b>"
+    )
+    return text, luck_kb(uid, price)
+
+@dp.message(F.text.lower().in_({"удача", "🍀 удача"}))
+async def cmd_luck(m: Message):
+    text, kb = render_luck_text(m.chat.id, m.from_user.id)
+    await m.answer(text, reply_markup=kb, parse_mode="HTML")
+
+@dp.callback_query(F.data.startswith("lckup|"))
+async def cb_luck_upgrade(c: CallbackQuery):
+    uid = int(c.data.split("|")[1])
+    if c.from_user.id != uid:
+        return await c.answer("Это не твоё меню ❌", show_alert=True)
+
+    chat = c.message.chat.id
+    cur_luck = get_luck(chat, uid)
+    next_luck, price = get_luck_upgrade_info(cur_luck)
+    if next_luck is None:
+        return await c.answer("У тебя уже максимальная удача!", show_alert=True)
+
+    bal = row(chat, uid)[0]
+    if bal < price:
+        return await c.answer(f"Не хватает 💵! Нужно {fmt_num(price)}", show_alert=True)
+
+    setbal(chat, uid, bal - price)
+    set_luck(chat, uid, next_luck)
+    await c.answer(f"🍀 Удача улучшена до x{fmt_luck(next_luck)}!", show_alert=True)
+
+    text, kb = render_luck_text(chat, uid)
+    await c.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+
+@dp.message(F.text.regexp(r"(?i)^п\s*(\d+)$"))
+async def cmd_transfer(m: Message):
+    if not m.reply_to_message or m.reply_to_message.from_user.is_bot:
+        return await m.reply("❌ Чтобы перевести деньги, ответь (Reply) на сообщение игрока: <code>п 1000</code>", parse_mode="HTML")
+
+    sender = m.from_user
+    target = m.reply_to_message.from_user
+    if sender.id == target.id:
+        return await m.reply("❌ Нельзя переводить самому себе.")
+
+    raw_num = "".join(ch for ch in m.text if ch.isdigit())
+    amount = int(raw_num)
+    if amount <= 0:
+        return await m.reply("❌ Сумма перевода должна быть больше 0.")
+
+    chat = m.chat.id
+    bal = row(chat, sender.id)[0]
+    if bal < amount:
+        return await m.reply(f"❌ Не хватает 💵. Твой баланс: <b>{fmt_num(bal)} 💵</b>", parse_mode="HTML")
+
+    _, extra_lim = get_shop_profile(sender.id)
+    _, sent, unlimited = get_transfer_info(chat, sender.id)
+    total_lim = DAILY_TRANSFER_LIMIT + extra_lim
+
+    if not unlimited and (sent + amount) > total_lim:
+        left = max(0, total_lim - sent)
+        return await m.reply(
+            f"❌ Превышен дневной лимит переводов!\n"
+            f"Доступно сегодня: <b>{fmt_num(left)} 💵</b> (расширить можно в <code>магазин</code>).",
+            parse_mode="HTML",
+        )
+
+    setbal(chat, sender.id, bal - amount)
+    setbal(chat, target.id, row(chat, target.id)[0] + amount)
+    if not unlimited:
+        add_transfer_sent(chat, sender.id, amount)
+
+    await m.reply(
+        f"💸 <b>ПЕРЕВОД ВЫПОЛНЕН</b>\n"
+        f"<blockquote>"
+        f"👤 От: <b>{html.escape(sender.first_name or 'Игрок')}</b>\n"
+        f"👤 Кому: <b>{html.escape(target.first_name or 'Игрок')}</b>\n"
+        f"💵 Сумма: <b>{fmt_num(amount)} 💵</b>"
+        f"</blockquote>",
+        parse_mode="HTML",
+    )
 
 # ------------------- ПРОВЕРКА ПОДПИСКИ -------------------
 from aiogram import BaseMiddleware
@@ -491,6 +651,19 @@ async def cb_check_sub(c: CallbackQuery):
 
 # ------------------- АДМИН-ПАНЕЛЬ -------------------
 ADMIN_WAIT_RULES: set[int] = set()
+
+@dp.message(lambda m: m.from_user and m.from_user.id in ADMIN_WAIT_RULES and m.text)
+async def cmd_admin_save_rules(m: Message):
+    uid = m.from_user.id
+    ADMIN_WAIT_RULES.discard(uid)
+    txt = m.text.strip()
+    if txt.lower() == "отмена":
+        return await m.answer("❌ Изменение правил отменено.")
+    if txt.lower() == "сброс":
+        set_setting("menu_text", MENU)
+        return await m.answer("✅ Текст правил и меню сброшен на стандартный!")
+    set_setting("menu_text", m.html_text or txt)
+    await m.answer("✅ Новый текст правил и меню успешно сохранён!")
 
 @dp.message(Command("admin"))
 @dp.message(F.text.lower().in_({"админ", "👑 админ"}))
