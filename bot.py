@@ -1310,7 +1310,6 @@ def get_mine_mult(mines: int, opened: int) -> float:
 
 def mines_kb(gid, g):
     kb = []
-    luck = g.get("luck") or get_luck(g["chat"], g["uid"])
     for r in range(5):
         line = []
         for c in range(5):
@@ -1321,13 +1320,12 @@ def mines_kb(gid, g):
                 t = "⬜"
             line.append(InlineKeyboardButton(text=t, callback_data=f"mn|{gid}|{i}"))
         kb.append(line)
-    potential = calc_win(g["bet"], g["mult"], luck)
+    potential = calc_win(g["bet"], g["mult"])
     kb.append([InlineKeyboardButton(text=f"💰 Забрать {fmt_num(potential)} 💵", callback_data=f"mnc|{gid}")])
     return InlineKeyboardMarkup(inline_keyboard=kb)
 
 def render_mines(g: dict) -> str:
-    luck = g.get("luck") or get_luck(g["chat"], g["uid"])
-    potential = calc_win(g["bet"], g["mult"], luck)
+    potential = calc_win(g["bet"], g["mult"])
     return (
         f"💣 <b>MINES · ПОЛЕ 5×5 ({g['mines']} мин)</b>\n"
         f"<blockquote>"
@@ -1350,7 +1348,7 @@ async def cmd_mines(m: Message):
     board = [-1] * mines + [0] * (25 - mines)
     random.shuffle(board)
     gid = new_game(m.chat.id, m.from_user.id, "mines", bet,
-                   board=board, opened=set(), mult=1.0, mines=mines)
+                   board=board, opened=set(), mult=1.0, mines=mines, locked=False)
     g = GAMES[gid]
     spend(m, bet)
     await m.answer(render_mines(g), reply_markup=mines_kb(gid, g), parse_mode="HTML")
@@ -1364,69 +1362,79 @@ async def cb_mines(c: CallbackQuery):
         return await c.answer("Игра устарела, начни новую ⏳", show_alert=True)
     if g["uid"] != c.from_user.id:
         return await c.answer("Это не твоя игра ❌", show_alert=True)
+    if g.get("locked"):
+        return await c.answer("Подожди, ход обрабатывается ⏳")
     if idx in g["opened"]:
         return await c.answer("Эта клетка уже открыта.")
 
-    if g["board"][idx] == -1 and lucky_roll(g["chat"], g["uid"], False):
-        safe_cells = [i for i in range(25) if i not in g["opened"] and g["board"][i] == 0]
-        if safe_cells:
-            swap = random.choice(safe_cells)
-            g["board"][idx], g["board"][swap] = 0, -1
+    g["locked"] = True
+    try:
+        if g["board"][idx] == -1 and lucky_roll(g["chat"], g["uid"], False):
+            safe_cells = [i for i in range(25) if i not in g["opened"] and g["board"][i] == 0]
+            if len(safe_cells) > 1:
+                swap = random.choice(safe_cells)
+                g["board"][idx], g["board"][swap] = 0, -1
 
-    g["opened"].add(idx)
+        g["opened"].add(idx)
 
-    if g["board"][idx] == -1:
-        lose(g)
-        GAMES.pop(gid, None)
-        await c.answer("💣 Ой-ой...")
-        await c.message.edit_text("💣 <b>Фитиль горит... 3... 2... 1...</b>", parse_mode="HTML")
-        boom_msg = await c.message.answer("💥")
-        await asyncio.sleep(2.0)
-        try:
-            await boom_msg.delete()
-        except Exception:
-            pass
+        if g["board"][idx] == -1:
+            GAMES.pop(gid, None)
+            lose(g)
+            await c.answer("💣 Ой-ой...")
+            try:
+                await c.message.edit_text("💣 <b>Фитиль горит... 3... 2... 1...</b>", parse_mode="HTML")
+            except Exception:
+                pass
+            boom_msg = await c.message.answer("💥")
+            await asyncio.sleep(2.0)
+            try:
+                await boom_msg.delete()
+            except Exception:
+                pass
 
-        grid = []
-        for r in range(5):
-            row_str = ""
-            for col in range(5):
-                cell = r * 5 + col
-                if cell == idx:
-                    row_str += "💥"
-                elif g["board"][cell] == -1:
-                    row_str += "💣"
-                elif cell in g["opened"]:
-                    row_str += "🟩"
-                else:
-                    row_str += "⬜"
-            grid.append(row_str)
+            grid = []
+            for r in range(5):
+                row_str = ""
+                for col in range(5):
+                    cell = r * 5 + col
+                    if cell == idx:
+                        row_str += "💥"
+                    elif g["board"][cell] == -1:
+                        row_str += "💣"
+                    elif cell in g["opened"]:
+                        row_str += "🟩"
+                    else:
+                        row_str += "⬜"
+                grid.append(row_str)
 
-        return await c.message.edit_text(
-            f"💥 <b>MINES · ПОДРЫВ НА МИНЕ!</b>\n"
-            f"<blockquote>"
-            + "\n".join(grid)
-            + f"\n\n💣 Мин на поле: <b>{g['mines']}</b>\n"
-            f"❌ Ставка <b>{fmt_num(g['bet'])} 💵</b> сгорела."
-            f"</blockquote>",
-            parse_mode="HTML",
-        )
+            return await c.message.edit_text(
+                f"💥 <b>MINES · ПОДРЫВ НА МИНЕ!</b>\n"
+                f"<blockquote>"
+                + "\n".join(grid)
+                + f"\n\n💣 Мин на поле: <b>{g['mines']}</b>\n"
+                f"❌ Ставка <b>{fmt_num(g['bet'])} 💵</b> сгорела."
+                f"</blockquote>",
+                parse_mode="HTML",
+            )
 
-    g["mult"] = get_mine_mult(g["mines"], len(g["opened"]))
-    if len(g["opened"]) == 25 - g["mines"]:
-        amount = win(g, g["mult"])
-        GAMES.pop(gid, None)
-        return await c.message.edit_text(
-            f"🎉 <b>MINES · ВСЕ КЛЕТКИ ЧИСТЫЕ!</b>\n"
-            f"<blockquote>"
-            f"💣 Мин на поле: <b>{g['mines']}</b> · Множитель: <code>x{g['mult']:.2f}</code>\n"
-            f"🏆 Выигрыш: <b>{win_text(g['chat'], g['uid'], amount)}</b>"
-            f"</blockquote>",
-            parse_mode="HTML",
-        )
+        g["mult"] = get_mine_mult(g["mines"], len(g["opened"]))
+        if len(g["opened"]) == 25 - g["mines"]:
+            GAMES.pop(gid, None)
+            amount = win(g, g["mult"])
+            return await c.message.edit_text(
+                f"🎉 <b>MINES · ВСЕ КЛЕТКИ ЧИСТЫЕ!</b>\n"
+                f"<blockquote>"
+                f"💣 Мин на поле: <b>{g['mines']}</b> · Множитель: <code>x{g['mult']:.2f}</code>\n"
+                f"🏆 Выигрыш: <b>{win_text(g['chat'], g['uid'], amount)}</b>"
+                f"</blockquote>",
+                parse_mode="HTML",
+            )
 
-    await c.message.edit_text(render_mines(g), reply_markup=mines_kb(gid, g), parse_mode="HTML")
-    await c.answer()
+        await c.message.edit_text(render_mines(g), reply_markup=mines_kb(gid, g), parse_mode="HTML")
+        await c.answer()
+    finally:
+        if gid in GAMES:
+            GAMES[gid]["locked"] = False
 
 @dp.callback_query(F.data.startswith("mnc|"))
 async def cb_mines_cash(c: CallbackQuery):
@@ -1436,10 +1444,17 @@ async def cb_mines_cash(c: CallbackQuery):
         return await c.answer("Игра устарела ⏳", show_alert=True)
     if g["uid"] != c.from_user.id:
         return await c.answer("Это не твоя игра ❌", show_alert=True)
+    if g.get("locked"):
+        return await c.answer("Подожди, ход обрабатывается ⏳")
     if not g["opened"]:
         return await c.answer("Открой хотя бы одну клетку!", show_alert=True)
+
+    # Удаляем игру ДО начисления денег — защита от двойного клика
+    g = GAMES.pop(gid, None)
+    if not g:
+        return await c.answer("Выигрыш уже забран!", show_alert=True)
+
     amount = win(g, g["mult"])
-    GAMES.pop(gid, None)
     await c.message.edit_text(
         f"💰 <b>MINES · ВЫИГРЫШ ЗАБРАН!</b>\n"
         f"<blockquote>"
@@ -1454,13 +1469,12 @@ async def cb_mines_cash(c: CallbackQuery):
 # ---------------- ДЖОКЕР ----------------
 def joker_kb(gid, g):
     kb = []
-    luck = g.get("luck") or get_luck(g["chat"], g["uid"])
     for r in range(3):
         done = r in g["rows_open"]
         t = f"✅ Ряд {r + 1} · Джокер" if done else f"❓ Открыть ряд {r + 1}"
         kb.append([InlineKeyboardButton(text=t, callback_data=f"jk|{gid}|{r}")])
     if g["rows_open"]:
-        potential = calc_win(g["bet"], g["mult"], luck)
+        potential = calc_win(g["bet"], g["mult"])
         kb.append([InlineKeyboardButton(text=f"💰 Забрать {fmt_num(potential)} 💵", callback_data=f"jkc|{gid}")])
     return InlineKeyboardMarkup(inline_keyboard=kb)
 
@@ -1478,11 +1492,10 @@ async def cmd_joker(m: Message):
         random.shuffle(r)
         rows.append(r)
     gid = new_game(m.chat.id, m.from_user.id, "joker", bet,
-                   rows=rows, rows_open=set(), mult=1.0, joker_rows=joker_rows)
+                   rows=rows, rows_open=set(), mult=1.0, joker_rows=joker_rows, locked=False)
     g = GAMES[gid]
     spend(m, bet)
-    luck = g["luck"]
-    potential = calc_win(bet, 1.0, luck)
+    potential = calc_win(bet, 1.0)
     await m.answer(
         f"🃏 <b>JOKER · НАЙДИ ДЖОКЕРА</b>\n"
         f"<blockquote>"
@@ -1503,55 +1516,64 @@ async def cb_joker(c: CallbackQuery):
         return await c.answer("Игра устарела, начни новую ⏳", show_alert=True)
     if g["uid"] != c.from_user.id:
         return await c.answer("Это не твоя игра ❌", show_alert=True)
+    if g.get("locked"):
+        return await c.answer("Подожди, ход обрабатывается ⏳")
     if r in g["rows_open"]:
         return await c.answer("Этот ряд уже открыт.")
 
-    if r not in g["joker_rows"] and lucky_roll(g["chat"], g["uid"], False):
-        g["joker_rows"].add(r)
+    g["locked"] = True
+    try:
+        if r not in g["joker_rows"] and lucky_roll(g["chat"], g["uid"], False):
+            g["joker_rows"].add(r)
 
-    g["rows_open"].add(r)
-    g["mult"] *= 2.0
+        g["rows_open"].add(r)
+        g["mult"] *= 2.0
 
-    if r not in g["joker_rows"]:
-        lose(g)
-        GAMES.pop(gid, None)
-        await c.answer("💀")
-        await c.message.edit_text("💀")
-        skull_msg = await c.message.answer("💀")
-        await asyncio.sleep(2.0)
-        try:
-            await skull_msg.delete()
-        except Exception:
-            pass
+        if r not in g["joker_rows"]:
+            GAMES.pop(gid, None)
+            lose(g)
+            await c.answer("💀")
+            try:
+                await c.message.edit_text("💀")
+            except Exception:
+                pass
+            skull_msg = await c.message.answer("💀")
+            await asyncio.sleep(2.0)
+            try:
+                await skull_msg.delete()
+            except Exception:
+                pass
 
-        board_lines = []
-        for idx_row in range(3):
-            mark = "🃏 Джокер" if idx_row in g["joker_rows"] else "💀 Череп"
-            hit = " ⬅️" if idx_row == r else ""
-            board_lines.append(f"Ряд {idx_row + 1}: <b>{mark}</b>{hit}")
+            board_lines = []
+            for idx_row in range(3):
+                mark = "🃏 Джокер" if idx_row in g["joker_rows"] else "💀 Череп"
+                hit = " ⬅️" if idx_row == r else ""
+                board_lines.append(f"Ряд {idx_row + 1}: <b>{mark}</b>{hit}")
 
-        return await c.message.edit_text(
-            f"💀 <b>JOKER · ПОПАЛСЯ ЧЕРЕП!</b>\n"
+            return await c.message.edit_text(
+                f"💀 <b>JOKER · ПОПАЛСЯ ЧЕРЕП!</b>\n"
+                f"<blockquote>"
+                + "\n".join(board_lines)
+                + f"\n\n❌ Ставка <b>{fmt_num(g['bet'])} 💵</b> сгорела."
+                f"</blockquote>",
+                parse_mode="HTML",
+            )
+
+        potential = calc_win(g["bet"], g["mult"])
+        await c.message.edit_text(
+            f"🃏 <b>JOKER · ДЖОКЕР НАЙДЕН!</b>\n"
             f"<blockquote>"
-            + "\n".join(board_lines)
-            + f"\n\n❌ Ставка <b>{fmt_num(g['bet'])} 💵</b> сгорела."
+            f"💵 Ставка: <b>{fmt_num(g['bet'])} 💵</b>\n"
+            f"📈 Множитель: <code>x{g['mult']:.2f}</code> · Приз: <b>{fmt_num(potential)} 💵</b>\n"
+            f"💡 Рискнёшь открыть ещё ряд или заберёшь выигрыш?"
             f"</blockquote>",
+            reply_markup=joker_kb(gid, g),
             parse_mode="HTML",
         )
-
-    luck = g.get("luck") or get_luck(g["chat"], g["uid"])
-    potential = calc_win(g["bet"], g["mult"], luck)
-    await c.message.edit_text(
-        f"🃏 <b>JOKER · ДЖОКЕР НАЙДЕН!</b>\n"
-        f"<blockquote>"
-        f"💵 Ставка: <b>{fmt_num(g['bet'])} 💵</b>\n"
-        f"📈 Множитель: <code>x{g['mult']:.2f}</code> · Приз: <b>{fmt_num(potential)} 💵</b>\n"
-        f"💡 Рискнёшь открыть ещё ряд или заберёшь выигрыш?"
-        f"</blockquote>",
-        reply_markup=joker_kb(gid, g),
-        parse_mode="HTML",
-    )
-    await c.answer()
+        await c.answer()
+    finally:
+        if gid in GAMES:
+            GAMES[gid]["locked"] = False
 
 @dp.callback_query(F.data.startswith("jkc|"))
 async def cb_joker_cash(c: CallbackQuery):
@@ -1561,10 +1583,17 @@ async def cb_joker_cash(c: CallbackQuery):
         return await c.answer("Игра устарела ⏳", show_alert=True)
     if g["uid"] != c.from_user.id:
         return await c.answer("Это не твоя игра ❌", show_alert=True)
+    if g.get("locked"):
+        return await c.answer("Подожди, ход обрабатывается ⏳")
     if not g["rows_open"]:
         return await c.answer("Сначала открой хотя бы один ряд!", show_alert=True)
+
+    # Удаляем игру ДО начисления денег — защита от двойного клика
+    g = GAMES.pop(gid, None)
+    if not g:
+        return await c.answer("Выигрыш уже забран!", show_alert=True)
+
     amount = win(g, g["mult"])
-    GAMES.pop(gid, None)
     await c.message.edit_text(
         f"💰 <b>JOKER · ВЫИГРЫШ ЗАБРАН!</b>\n"
         f"<blockquote>"
@@ -1615,8 +1644,7 @@ def card_kb(gid):
     ])
 
 def format_table(g, reveal_dealer: bool = False) -> str:
-    luck = g.get("luck") or get_luck(g["chat"], g["uid"])
-    potential = calc_win(g["bet"], 4.0, luck)
+    potential = calc_win(g["bet"], 4.0)
     dealer_view = (
         cards_str(g["dealer"])
         if reveal_dealer
@@ -1682,7 +1710,7 @@ async def cmd_cards(m: Message):
 
     dealer = [deck.pop()]
     gid = new_game(m.chat.id, m.from_user.id, "cards", bet,
-                   deck=deck, player=player, dealer=dealer, mode=mode, outcome=outcome)
+                   deck=deck, player=player, dealer=dealer, mode=mode, outcome=outcome, locked=False)
     g = GAMES[gid]
     spend(m, bet)
 
@@ -1705,34 +1733,41 @@ async def cb_hit(c: CallbackQuery):
         return await c.answer("Игра устарела, начни новую ⏳", show_alert=True)
     if g["uid"] != c.from_user.id:
         return await c.answer("Это не твоя игра ❌", show_alert=True)
+    if g.get("locked"):
+        return await c.answer("Подожди, ход обрабатывается ⏳")
     if not g["deck"]:
         return await c.answer("Колода кончилась.")
 
-    want_safe = (g["outcome"] == "win" and total(g["player"]) <= 19)
-    card = draw_smart_card(g["deck"], g["player"], want_safe)
-    g["player"].append(card)
-    t = total(g["player"])
+    g["locked"] = True
+    try:
+        want_safe = (g["outcome"] == "win" and total(g["player"]) <= 19)
+        card = draw_smart_card(g["deck"], g["player"], want_safe)
+        g["player"].append(card)
+        t = total(g["player"])
 
-    if t > 21:
-        lose(g)
-        GAMES.pop(gid, None)
-        return await c.message.edit_text(
-            format_table(g, reveal_dealer=True)
-            + f"\n💀 <b>ПЕРЕБОР ({t} > 21)!</b>\n❌ Ставка <b>{fmt_num(g['bet'])} 💵</b> сгорела.",
-            parse_mode="HTML",
-        )
+        if t > 21:
+            GAMES.pop(gid, None)
+            lose(g)
+            return await c.message.edit_text(
+                format_table(g, reveal_dealer=True)
+                + f"\n💀 <b>ПЕРЕБОР ({t} > 21)!</b>\n❌ Ставка <b>{fmt_num(g['bet'])} 💵</b> сгорела.",
+                parse_mode="HTML",
+            )
 
-    if t == 21:
-        amount = win(g, 5.0)
-        GAMES.pop(gid, None)
-        return await c.message.edit_text(
-            format_table(g, reveal_dealer=True)
-            + f"\n🎯 <b>РОВНО 21!</b>\n🎉 Забрал <b>{win_text(g['chat'], g['uid'], amount)}</b>",
-            parse_mode="HTML",
-        )
+        if t == 21:
+            GAMES.pop(gid, None)
+            amount = win(g, 5.0)
+            return await c.message.edit_text(
+                format_table(g, reveal_dealer=True)
+                + f"\n🎯 <b>РОВНО 21!</b>\n🎉 Забрал <b>{win_text(g['chat'], g['uid'], amount)}</b>",
+                parse_mode="HTML",
+            )
 
-    await c.message.edit_text(format_table(g), reply_markup=card_kb(gid), parse_mode="HTML")
-    await c.answer()
+        await c.message.edit_text(format_table(g), reply_markup=card_kb(gid), parse_mode="HTML")
+        await c.answer()
+    finally:
+        if gid in GAMES:
+            GAMES[gid]["locked"] = False
 
 @dp.callback_query(F.data.startswith("cs|"))
 async def cb_stand(c: CallbackQuery):
@@ -1742,6 +1777,13 @@ async def cb_stand(c: CallbackQuery):
         return await c.answer("Игра устарела, начни новую ⏳", show_alert=True)
     if g["uid"] != c.from_user.id:
         return await c.answer("Это не твоя игра ❌", show_alert=True)
+    if g.get("locked"):
+        return await c.answer("Подожди, ход обрабатывается ⏳")
+
+    # Удаляем игру ДО расчётов — защита от двойного клика по «Хватит»
+    g = GAMES.pop(gid, None)
+    if not g:
+        return await c.answer("Игра уже завершена!", show_alert=True)
 
     pt = total(g["player"])
     outcome = g["outcome"]
@@ -1809,7 +1851,6 @@ async def cb_stand(c: CallbackQuery):
         lose(g)
         res = f"💀 <b>Проигрыш ({pt} против {dt}).</b>\n❌ Ставка <b>{fmt_num(g['bet'])} 💵</b> сгорела."
 
-    GAMES.pop(gid, None)
     await c.message.edit_text(format_table(g, reveal_dealer=True) + f"\n{res}", parse_mode="HTML")
     await c.answer()
 
