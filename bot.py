@@ -120,6 +120,8 @@ db.execute(
 db.execute("ALTER TABLE shop_profile ADD COLUMN IF NOT EXISTS rank TEXT DEFAULT ''")
 db.execute("ALTER TABLE shop_profile ADD COLUMN IF NOT EXISTS saved_title TEXT DEFAULT ''")
 db.execute("ALTER TABLE shop_profile ADD COLUMN IF NOT EXISTS saved_rank TEXT DEFAULT ''")
+db.execute("UPDATE shop_profile SET extra_limit = 1 WHERE extra_limit >= 1000")
+db.execute("UPDATE transfers SET sent = 10 WHERE sent > 10")
 
 GLOBAL_CHAT = 0
 MAX_PLAYER_LUCK = 10.0
@@ -371,7 +373,7 @@ MENU = (
     "🎁 <code>бонус</code> — ежедневная награда (до 1 000 000 💵)\n"
     "🍀 <code>удача</code> — прокачка множителя выигрышей\n"
     "🛒 <code>магазин</code> — кейсы с титулами, статусы и лимит\n"
-    "💸 <code>п [сумма]</code> / <code>п[сумма]</code> — перевести игроку (ответом)\n"
+    "💸 <code>п [сумма]</code> — перевод игроку ответом (до 100 T, 10 раз/день)\n"
     "🏆 <code>топ</code> · 🌍 <code>топ мира</code> — рейтинги богачей"
     "</blockquote>\n\n"
     "🎮 <b>Мини-игры</b>\n"
