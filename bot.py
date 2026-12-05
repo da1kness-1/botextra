@@ -22,6 +22,7 @@ WEBHOOK_URL = os.environ.get("WEBHOOK_URL", "").rstrip("/")
 PORT = int(os.environ.get("PORT", 8080))
 ADMIN_ID = int(os.environ.get("ADMIN_ID", 0))
 DAILY_TRANSFER_LIMIT = 10
+MAX_TRANSFER_AMOUNT = 100_000_000_000_000  # 100 T (100 трлн) за один перевод
 CHANNEL_ID = "@extracoinbott"
 CHANNEL_URL = "https://t.me/extracoinbott"
 
@@ -588,6 +589,12 @@ async def cmd_transfer(m: Message):
     amount = int(raw_num)
     if amount <= 0:
         return await m.reply("❌ Сумма перевода должна быть больше 0.")
+
+    if not is_admin(sender.id) and amount > MAX_TRANSFER_AMOUNT:
+        return await m.reply(
+            f"❌ Максимальная сумма одного перевода: <b>{fmt_num(MAX_TRANSFER_AMOUNT)} 💵</b>!",
+            parse_mode="HTML",
+        )
 
     chat = m.chat.id
     bal = row(chat, sender.id)[0]
