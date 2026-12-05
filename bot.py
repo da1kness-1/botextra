@@ -867,11 +867,16 @@ async def cb_shop_nav(c: CallbackQuery):
         await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
 
     elif section == "cases":
-        kb = InlineKeyboardMarkup(inline_keyboard=[
+        cur_title, _, _ = get_shop_profile(uid)
+        rows_kb = [
             [InlineKeyboardButton(text=f"📦 Обычный кейс ({fmt_num(CASE_STD_PRICE)} 💵)", callback_data=f"shpb|case_std|{uid}")],
             [InlineKeyboardButton(text=f"🌌 Элитный кейс ({fmt_num(CASE_ELITE_PRICE)} 💵)", callback_data=f"shpb|case_elite|{uid}")],
-            [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"shp|main|{uid}")],
-        ])
+        ]
+        if cur_title:
+            rows_kb.append([InlineKeyboardButton(text="🗑 Снять текущий титул", callback_data=f"shpb|unequip_title|{uid}")])
+        rows_kb.append([InlineKeyboardButton(text="⬅️ Назад", callback_data=f"shp|main|{uid}")])
+        kb = InlineKeyboardMarkup(inline_keyboard=rows_kb)
+
         text = (
             f"📦 <b>МАГАЗИН · КЕЙСЫ С ТИТУЛАМИ</b>\n"
             f"<blockquote>"
@@ -895,11 +900,14 @@ async def cb_shop_nav(c: CallbackQuery):
         await c.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
 
     elif section == "ranks":
+        _, cur_rank, _ = get_shop_profile(uid)
         rows_kb = []
         lines = []
         for code, (label, price) in SHOP_RANKS.items():
             lines.append(f"• {format_title_html(label)} — {fmt_num(price)} 💵")
             rows_kb.append([InlineKeyboardButton(text=f"Купить {label}", callback_data=f"shpb|rank_{code}|{uid}")])
+        if cur_rank:
+            rows_kb.append([InlineKeyboardButton(text="🗑 Снять текущее звание", callback_data=f"shpb|unequip_rank|{uid}")])
         rows_kb.append([InlineKeyboardButton(text="⬅️ Назад", callback_data=f"shp|main|{uid}")])
         text = (
             f"🎖 <b>МАГАЗИН · ЗВАНИЯ</b>\n"
@@ -1012,6 +1020,24 @@ async def cb_shop_buy(c: CallbackQuery):
 
     chat = c.message.chat.id
     bal = row(chat, uid)[0]
+
+    # Снятие текущего титула (из Топа)
+    if item == "unequip_title":
+        cur_title, _, _ = get_shop_profile(uid)
+        if not cur_title:
+            return await c.answer("У тебя и так не установлен титул!", show_alert=True)
+        set_user_title(uid, "")
+        await c.answer("🗑 Титул снят и убран из Топа!", show_alert=True)
+        return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
+
+    # Снятие текущего звания (из Профиля)
+    if item == "unequip_rank":
+        _, cur_rank, _ = get_shop_profile(uid)
+        if not cur_rank:
+            return await c.answer("У тебя и так не установлено звание!", show_alert=True)
+        set_user_rank(uid, "")
+        await c.answer("🗑 Звание снято и убрано из Профиля!", show_alert=True)
+        return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
 
     # Покупка расширения лимита (цена ×2 после каждой покупки)
     if item == "lim":
