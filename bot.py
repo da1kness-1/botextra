@@ -8,11 +8,11 @@ from aiogram.types import (
     InlineKeyboardButton,
     ReplyKeyboardMarkup,
     KeyboardButton,
+    ReplyKeyboardRemove,
     BotCommand,
     Update,
 )
-from aiogram.filters import Command
-from aiohttp import web
+
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("aiohttp").setLevel(logging.WARNING)
@@ -491,7 +491,10 @@ def spend(m: Message, bet: int):
 @dp.message(F.text.lower().in_({"меню", "📋 меню", "помощь", "правила"}))
 async def cmd_start(m: Message):
     track_chat_user(m.chat.id, m.from_user.id)
-    kb = get_main_kb(m.from_user.id, is_private=(m.chat.type == "private"))
+    if m.chat.type == "private":
+        kb = get_main_kb(m.from_user.id, is_private=True)
+    else:
+        kb = ReplyKeyboardRemove()
     await m.answer(get_setting("menu_text", MENU), reply_markup=kb, parse_mode="HTML")
 
 @dp.message(Command("balance"))
@@ -607,6 +610,8 @@ async def cmd_transfer(m: Message):
         return await m.reply("❌ Нельзя переводить самому себе.")
 
     raw_num = "".join(ch for ch in m.text if ch.isdigit())
+    if len(raw_num) > 35:
+        return await m.reply("❌ Слишком большое число.")
     amount = int(raw_num)
     if amount <= 0:
         return await m.reply("❌ Сумма перевода должна быть больше 0.")
