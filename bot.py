@@ -2238,6 +2238,7 @@ async def _run_crash_round(chat_id: int, lobby: dict):
         return
 
     if not lobby["players"]:
+        lobby["state"] = "ended"
         CRASH_LOBBIES.pop(chat_id, None)
         await _safe_edit_final(msg, "❌ <b>CRASH · Раунд отменён</b> (никто не сделал ставку).")
         return
@@ -2256,7 +2257,7 @@ async def _run_crash_round(chat_id: int, lobby: dict):
     cur = 1.00
     while cur < 100.00:
         await asyncio.sleep(1.8)
-        if CRASH_LOBBIES.get(chat_id) is not lobby:
+        if CRASH_LOBBIES.get(chat_id) is not lobby or lobby["state"] != "flying":
             return
 
         if all(p["cashed_mult"] is not None for p in lobby["players"].values()):
@@ -2288,8 +2289,12 @@ async def _run_crash_round(chat_id: int, lobby: dict):
         except Exception:
             pass
 
+    if lobby["state"] != "flying":
+        return
+
     lobby["state"] = "ended"
     CRASH_LOBBIES.pop(chat_id, None)
+
     for uid, p in lobby["players"].items():
         if p["cashed_mult"] is None:
             amount = int(Decimal(p["bet"]) * Decimal("100"))
@@ -2341,13 +2346,18 @@ async def cb_crash_quick_join(c: CallbackQuery):
     if bet <= 0 or bal < bet:
         return await c.answer(f"Не хватает 💵! Твой баланс: {fmt_num(bal)}", show_alert=True)
 
-    setbal(chat_id, uid, bal - bet)
+    if bet > MAX_TRANSFER_AMOUNT and not is_admin(uid):
+        return await c.answer(f"Максимальная ставка: {fmt_num(MAX_TRANSFER_AMOUNT)} 💵", show_alert=True)
+
+    # Сначала резервируем место в лобби, потом списываем баланс (защита от двойного клика)
     lobby["players"][uid] = {
         "name": c.from_user.first_name or "Игрок",
         "bet": bet,
         "cashed_mult": None,
         "won_amount": 0,
     }
+    setbal(chat_id, uid, bal - bet)
+
     await c.answer(f"✅ Ставка {fmt_num(bet)} 💵 принята!")
     try:
         await c.message.edit_text(
@@ -2380,7 +2390,7 @@ async def cb_crash_multi_cash(c: CallbackQuery):
     setbal(chat_id, uid, row(chat_id, uid)[0] + amount)
     await c.answer(f"💰 Забрано {fmt_num(amount)} 💵 (x{mult:.2f})!")
 
-    if all(pl["cashed_mult"] is not None for pl in lobby["players"].values()):
+    if lobby["state"] == "flying" and all(pl["cashed_mult"] is not None for pl in lobby["players"].values()):
         lobby["state"] = "ended"
         CRASH_LOBBIES.pop(chat_id, None)
         await _safe_edit_final(lobby["msg"], render_crash_end(lobby, lobby["cur_mult"]))
