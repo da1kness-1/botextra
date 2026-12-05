@@ -136,7 +136,7 @@ SHOP_RANKS = {
     "owner": ("🟥 👑 Владелец казино", 50_000_000_000_000_000_000),    # Мифический · 50 Qi
 }
 
-LIMIT_UPGRADE_STEP = 50_000_000_000_000   # +50 T к лимиту переводов
+LIMIT_UPGRADE_STEP = 1                    # +1 перевод в день за улучшение
 LIMIT_UPGRADE_PRICE = 25_000_000_000_000  # Стартовая цена 25 T (дальше x2)
 
 # Обычный кейс (10 T) -> Титулы (отображаются в Топе)
@@ -483,7 +483,7 @@ async def cmd_balance(m: Message):
     _, sent, unlimited = get_transfer_info(chat, uid)
 
     total_lim = DAILY_TRANSFER_LIMIT + extra_lim
-    left_lim = "Безлимит ♾" if unlimited else f"{fmt_num(max(0, total_lim - sent))} / {fmt_num(total_lim)} 💵"
+    left_lim = "Безлимит ♾" if unlimited else f"{max(0, total_lim - sent)} / {total_lim} переводов"
     rank_line = f"🎖 Звание: {format_title_html(u_rank)}\n" if u_rank else ""
 
     await m.answer(
@@ -598,18 +598,17 @@ async def cmd_transfer(m: Message):
     _, sent, unlimited = get_transfer_info(chat, sender.id)
     total_lim = DAILY_TRANSFER_LIMIT + extra_lim
 
-    if not unlimited and (sent + amount) > total_lim:
-        left = max(0, total_lim - sent)
+    if not unlimited and (sent + 1) > total_lim:
         return await m.reply(
-            f"❌ Превышен дневной лимит переводов!\n"
-            f"Доступно сегодня: <b>{fmt_num(left)} 💵</b> (расширить можно в <code>магазин</code>).",
+            f"❌ Превышен дневной лимит переводов ({total_lim} в день)!\n"
+            f"Доступно сегодня: <b>0 переводов</b> (расширить можно в <code>магазин</code>).",
             parse_mode="HTML",
         )
 
     setbal(chat, sender.id, bal - amount)
     setbal(chat, target.id, row(chat, target.id)[0] + amount)
     if not unlimited:
-        add_transfer_sent(chat, sender.id, amount)
+        add_transfer_sent(chat, sender.id, 1)
 
     await m.reply(
         f"💸 <b>ПЕРЕВОД ВЫПОЛНЕН</b>\n"
