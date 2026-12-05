@@ -628,12 +628,10 @@ async def cmd_transfer(m: Message):
     )
 
 # ------------------- ПРОВЕРКА ПОДПИСКИ -------------------
-from aiogram import BaseMiddleware
-
 BOT_TRIGGERS = (
     "/", "б", "баланс", "бонус", "удача", "магазин", "топ", "меню", "помощь", "правила",
     "админ", "мины", "джокер", "21", "блэкджек", "бж", "куб", "рул", "лог",
-    "казино", "краш", "краж", "ставка", "ст", "п ", "выдать", "забрать",
+    "казино", "краш", "ставка", "ст", "п ", "выдать", "забрать",
     "себе", "безлимит", "вернутьлимит", "сброслимит",
     "💵", "🎁", "🍀", "🛒", "🏆", "📋", "👑", "🌍",
 )
@@ -1367,8 +1365,9 @@ def joker_kb(gid, g):
         done = r in g["rows_open"]
         t = f"✅ Ряд {r + 1} · Джокер" if done else f"❓ Открыть ряд {r + 1}"
         kb.append([InlineKeyboardButton(text=t, callback_data=f"jk|{gid}|{r}")])
-    potential = calc_win(g["bet"], g["mult"], luck)
-    kb.append([InlineKeyboardButton(text=f"💰 Забрать {fmt_num(potential)} 💵", callback_data=f"jkc|{gid}")])
+    if g["rows_open"]:
+        potential = calc_win(g["bet"], g["mult"], luck)
+        kb.append([InlineKeyboardButton(text=f"💰 Забрать {fmt_num(potential)} 💵", callback_data=f"jkc|{gid}")])
     return InlineKeyboardMarkup(inline_keyboard=kb)
 
 @dp.message(F.text.regexp(r"(?i)^джокер\s+(\d+)$"))
@@ -1468,6 +1467,8 @@ async def cb_joker_cash(c: CallbackQuery):
         return await c.answer("Игра устарела ⏳", show_alert=True)
     if g["uid"] != c.from_user.id:
         return await c.answer("Это не твоя игра ❌", show_alert=True)
+    if not g["rows_open"]:
+        return await c.answer("Сначала открой хотя бы один ряд!", show_alert=True)
     amount = win(g, g["mult"])
     GAMES.pop(gid, None)
     await c.message.edit_text(
