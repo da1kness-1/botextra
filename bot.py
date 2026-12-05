@@ -12,7 +12,8 @@ from aiogram.types import (
     BotCommand,
     Update,
 )
-
+from aiogram.filters import Command
+from aiohttp import web
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("aiohttp").setLevel(logging.WARNING)
