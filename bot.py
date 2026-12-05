@@ -23,7 +23,7 @@ PORT = int(os.environ.get("PORT", 8080))
 ADMIN_ID = int(os.environ.get("ADMIN_ID", 0))
 DAILY_TRANSFER_LIMIT = 10_000_000
 CHANNEL_ID = "@extracoinbott"
-CHANNEL_URL = "https://t.me"
+CHANNEL_URL = "https://t.me/extracoinbott"
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
