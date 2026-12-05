@@ -30,6 +30,9 @@ def is_admin(uid: int) -> bool:
 
 # ------------------- база -------------------
 import time, psycopg2
+from decimal import Decimal, getcontext
+
+getcontext().prec = 200
 
 DATABASE_URL = os.environ["DATABASE_URL"].strip()
 
@@ -78,14 +81,18 @@ db = PGWrapper(DATABASE_URL)
 
 db.execute(
     """CREATE TABLE IF NOT EXISTS users(
-    chat BIGINT, uid BIGINT, bal BIGINT, bday TEXT,
+    chat BIGINT, uid BIGINT, bal NUMERIC, bday TEXT,
     PRIMARY KEY(chat, uid))"""
 )
+db.execute("ALTER TABLE users ALTER COLUMN bal TYPE NUMERIC USING bal::NUMERIC")
+
 db.execute(
     """CREATE TABLE IF NOT EXISTS transfers(
-    chat BIGINT, uid BIGINT, tday TEXT, sent BIGINT DEFAULT 0, unlimited INTEGER DEFAULT 0,
+    chat BIGINT, uid BIGINT, tday TEXT, sent NUMERIC DEFAULT 0, unlimited INTEGER DEFAULT 0,
     PRIMARY KEY(chat, uid))"""
 )
+db.execute("ALTER TABLE transfers ALTER COLUMN sent TYPE NUMERIC USING sent::NUMERIC")
+
 db.execute(
     """CREATE TABLE IF NOT EXISTS luck(
     chat BIGINT, uid BIGINT, mult REAL DEFAULT 1.0,
@@ -106,6 +113,11 @@ MAX_PLAYER_LUCK = 10.0
 LUCK_STEP = 0.2
 LUCK_BASE_PRICE = 50_000
 
+SUFFIXES = [
+    (10**33, "Dc"), (10**30, "No"), (10**27, "Oc"), (10**24, "Sp"),
+    (10**21, "Sx"), (10**18, "Qi"), (10**15, "Qa"), (10**12, "T"),
+]
+
 def track_chat_user(chat, uid):
     if chat and chat != GLOBAL_CHAT and uid:
         db.execute(
@@ -123,18 +135,29 @@ def set_setting(key: str, val: str):
 def row(chat, uid):
     track_chat_user(chat, uid)
     r = db.execute("SELECT bal, bday FROM users WHERE chat=? AND uid=?", (GLOBAL_CHAT, uid)).fetchone()
-    return r if r else (0, "")
+    return (int(r[0]), r[1]) if r else (0, "")
 
 def setbal(chat, uid, v):
     track_chat_user(chat, uid)
     bday = row(GLOBAL_CHAT, uid)[1]
-    db.execute("INSERT OR REPLACE INTO users VALUES(?,?,?,?)", (GLOBAL_CHAT, uid, max(0, int(v)), bday))
+    val_str = str(max(0, int(v)))
+    db.execute("INSERT OR REPLACE INTO users VALUES(?,?,?,?)", (GLOBAL_CHAT, uid, val_str, bday))
 
 def fmt_luck(mult: float) -> str:
     return f"{mult:g}"
 
 def fmt_num(n: int) -> str:
-    return f"{int(n):,}".replace(",", " ")
+    n = int(n)
+    if n < 10**12:
+        return f"{n:,}".replace(",", " ")
+    if n >= 10**36:
+        s = str(n)
+        return f"{s[0]}.{s[1:3]}e+{len(s) - 1}"
+    for div, suf in SUFFIXES:
+        if n >= div:
+            val = Decimal(n) / Decimal(div)
+            return f"{val:.2f}".rstrip("0").rstrip(".") + f" {suf}"
+    return str(n)
 
 def get_luck(chat, uid) -> float:
     r = db.execute("SELECT mult FROM luck WHERE chat=? AND uid=?", (GLOBAL_CHAT, uid)).fetchone()
@@ -157,22 +180,23 @@ def get_transfer_info(chat, uid):
     if not r:
         return today, 0, 0
     tday, sent, unlimited = r
+    sent = int(sent)
     if tday != today:
         sent = 0
-        db.execute("INSERT OR REPLACE INTO transfers VALUES(?,?,?,?,?)", (GLOBAL_CHAT, uid, today, 0, unlimited))
+        db.execute("INSERT OR REPLACE INTO transfers VALUES(?,?,?,?,?)", (GLOBAL_CHAT, uid, today, "0", unlimited))
     return today, sent, unlimited
 
 def add_transfer_sent(chat, uid, amount):
     today, sent, unlimited = get_transfer_info(GLOBAL_CHAT, uid)
-    db.execute("INSERT OR REPLACE INTO transfers VALUES(?,?,?,?,?)", (GLOBAL_CHAT, uid, today, sent + amount, unlimited))
+    db.execute("INSERT OR REPLACE INTO transfers VALUES(?,?,?,?,?)", (GLOBAL_CHAT, uid, today, str(sent + int(amount)), unlimited))
 
 def set_unlimited(chat, uid, flag: int):
     today, sent, _ = get_transfer_info(GLOBAL_CHAT, uid)
-    db.execute("INSERT OR REPLACE INTO transfers VALUES(?,?,?,?,?)", (GLOBAL_CHAT, uid, today, sent, flag))
+    db.execute("INSERT OR REPLACE INTO transfers VALUES(?,?,?,?,?)", (GLOBAL_CHAT, uid, today, str(sent), flag))
 
 def reset_daily_sent(chat, uid):
     today, _, unlimited = get_transfer_info(GLOBAL_CHAT, uid)
-    db.execute("INSERT OR REPLACE INTO transfers VALUES(?,?,?,?,?)", (GLOBAL_CHAT, uid, today, 0, unlimited))
+    db.execute("INSERT OR REPLACE INTO transfers VALUES(?,?,?,?,?)", (GLOBAL_CHAT, uid, today, "0", unlimited))
 
 def claim_bonus(chat, uid):
     today = datetime.date.today().isoformat()
@@ -184,7 +208,7 @@ def claim_bonus(chat, uid):
     min_bonus = min(600_000, int(100_000 + (luck - 1.0) * 33_000))
     amount = random.randint(min_bonus // 1000, 1000) * 1000
 
-    db.execute("INSERT OR REPLACE INTO users VALUES(?,?,?,?)", (GLOBAL_CHAT, uid, bal + amount, today))
+    db.execute("INSERT OR REPLACE INTO users VALUES(?,?,?,?)", (GLOBAL_CHAT, uid, str(bal + amount), today))
     return amount
 
 # ------------------- быстрое меню на / -------------------
@@ -261,8 +285,12 @@ MENU = (
 
 def new_game(chat, uid, kind, bet, **extra):
     gid = f"{uid}_{random.randint(1000,9999)}"
-    GAMES[gid] = {"chat": chat, "uid": uid, "kind": kind, "bet": bet, **extra}
+    luck = get_luck(chat, uid)
+    GAMES[gid] = {"chat": chat, "uid": uid, "kind": kind, "bet": bet, "luck": luck, **extra}
     return gid
+
+def calc_win(bet: int, mult: float, luck: float) -> int:
+    return int(Decimal(bet) * Decimal(str(mult)) * Decimal(str(luck)))
 
 def lucky_roll(chat, uid, base_win: bool) -> bool:
     if base_win:
@@ -282,16 +310,16 @@ def lucky_roll(chat, uid, base_win: bool) -> bool:
     return random.random() < save_chance
 
 def win(g, mult):
-    luck = get_luck(g["chat"], g["uid"])
-    amount = int(g["bet"] * mult * luck)
+    luck = g.get("luck") or get_luck(g["chat"], g["uid"])
+    amount = calc_win(g["bet"], mult, luck)
     setbal(g["chat"], g["uid"], row(g["chat"], g["uid"])[0] + amount)
     return amount
 
 def win_text(chat, uid, amount: int) -> str:
     luck = get_luck(chat, uid)
     if luck > 1.0:
-        return f"+{amount} 💵 (с удачей 🍀 x{fmt_luck(luck)})!"
-    return f"+{amount} 💵!"
+        return f"+{fmt_num(amount)} 💵 (с удачей 🍀 x{fmt_luck(luck)})!"
+    return f"+{fmt_num(amount)} 💵!"
 
 def lose(g):
     setbal(g["chat"], g["uid"], row(g["chat"], g["uid"])[0])
@@ -302,7 +330,7 @@ async def check_bet(m: Message, bet: int) -> bool:
         return False
     bal = row(m.chat.id, m.from_user.id)[0]
     if bal < bet:
-        await m.answer(f"Не хватает 💵. Баланс: {bal} (напиши `бонус`).")
+        await m.answer(f"Не хватает 💵. Баланс: {fmt_num(bal)} (напиши `бонус`).")
         return False
     return True
 
@@ -703,7 +731,7 @@ def get_mine_mult(mines: int, opened: int) -> float:
 
 def mines_kb(gid, g):
     kb = []
-    luck = get_luck(g["chat"], g["uid"])
+    luck = g.get("luck") or get_luck(g["chat"], g["uid"])
     for r in range(5):
         line = []
         for c in range(5):
@@ -714,13 +742,13 @@ def mines_kb(gid, g):
                 t = "⬜"
             line.append(InlineKeyboardButton(text=t, callback_data=f"mn|{gid}|{i}"))
         kb.append(line)
-    potential = int(g["bet"] * g["mult"] * luck)
+    potential = calc_win(g["bet"], g["mult"], luck)
     kb.append([InlineKeyboardButton(text=f"💰 Забрать {fmt_num(potential)} 💵", callback_data=f"mnc|{gid}")])
     return InlineKeyboardMarkup(inline_keyboard=kb)
 
 def render_mines(g: dict) -> str:
-    luck = get_luck(g["chat"], g["uid"])
-    potential = int(g["bet"] * g["mult"] * luck)
+    luck = g.get("luck") or get_luck(g["chat"], g["uid"])
+    potential = calc_win(g["bet"], g["mult"], luck)
     return (
         f"💣 <b>MINES · ПОЛЕ 5×5 ({g['mines']} мин)</b>\n"
         f"<blockquote>"
@@ -847,12 +875,12 @@ async def cb_mines_cash(c: CallbackQuery):
 # ---------------- ДЖОКЕР ----------------
 def joker_kb(gid, g):
     kb = []
-    luck = get_luck(g["chat"], g["uid"])
+    luck = g.get("luck") or get_luck(g["chat"], g["uid"])
     for r in range(3):
         done = r in g["rows_open"]
         t = f"✅ Ряд {r + 1} · Джокер" if done else f"❓ Открыть ряд {r + 1}"
         kb.append([InlineKeyboardButton(text=t, callback_data=f"jk|{gid}|{r}")])
-    potential = int(g["bet"] * g["mult"] * luck)
+    potential = calc_win(g["bet"], g["mult"], luck)
     kb.append([InlineKeyboardButton(text=f"💰 Забрать {fmt_num(potential)} 💵", callback_data=f"jkc|{gid}")])
     return InlineKeyboardMarkup(inline_keyboard=kb)
 
@@ -873,8 +901,8 @@ async def cmd_joker(m: Message):
                    rows=rows, rows_open=set(), mult=1.0, joker_rows=joker_rows)
     g = GAMES[gid]
     spend(m, bet)
-    luck = get_luck(m.chat.id, m.from_user.id)
-    potential = int(bet * 1.0 * luck)
+    luck = g["luck"]
+    potential = calc_win(bet, 1.0, luck)
     await m.answer(
         f"🃏 <b>JOKER · НАЙДИ ДЖОКЕРА</b>\n"
         f"<blockquote>"
@@ -931,8 +959,8 @@ async def cb_joker(c: CallbackQuery):
             parse_mode="HTML",
         )
 
-    luck = get_luck(g["chat"], g["uid"])
-    potential = int(g["bet"] * g["mult"] * luck)
+    luck = g.get("luck") or get_luck(g["chat"], g["uid"])
+    potential = calc_win(g["bet"], g["mult"], luck)
     await c.message.edit_text(
         f"🃏 <b>JOKER · ДЖОКЕР НАЙДЕН!</b>\n"
         f"<blockquote>"
@@ -1005,8 +1033,8 @@ def card_kb(gid):
     ])
 
 def format_table(g, reveal_dealer: bool = False) -> str:
-    luck = get_luck(g["chat"], g["uid"])
-    potential = int(g["bet"] * 4.0 * luck)
+    luck = g.get("luck") or get_luck(g["chat"], g["uid"])
+    potential = calc_win(g["bet"], 4.0, luck)
     dealer_view = (
         cards_str(g["dealer"])
         if reveal_dealer
@@ -1076,6 +1104,7 @@ async def cmd_cards(m: Message):
         )
 
     await m.answer(format_table(g), reply_markup=card_kb(gid), parse_mode="HTML")
+
 @dp.callback_query(F.data.startswith("cd|"))
 async def cb_hit(c: CallbackQuery):
     gid = c.data.split("|")[1]
@@ -1181,7 +1210,7 @@ async def cb_stand(c: CallbackQuery):
         amount = win(g, 4.0)
         res = f"🏆 <b>Победа ({pt} против {dt})!</b>\n🎉 Забрал <b>{win_text(g['chat'], g['uid'], amount)}</b>"
     elif pt == dt:
-        back = int(g["bet"] * 0.5)
+        back = g["bet"] // 2
         setbal(g["chat"], g["uid"], row(g["chat"], g["uid"])[0] + back)
         res = f"🤝 <b>Ничья ({pt} = {dt}).</b> Вернул половину ставки (<b>{fmt_num(back)} 💵</b>)."
     else:
