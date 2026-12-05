@@ -27,7 +27,6 @@ dp = Dispatcher()
 
 def is_admin(uid: int) -> bool:
     return ADMIN_ID != 0 and uid == ADMIN_ID
-
 # ------------------- база -------------------
 import time, psycopg2
 from decimal import Decimal, getcontext
@@ -146,6 +145,9 @@ def setbal(chat, uid, v):
 def fmt_luck(mult: float) -> str:
     return f"{mult:g}"
 
+def fmt_full_num(n: int) -> str:
+    return f"{int(n):,}".replace(",", " ")
+
 def fmt_num(n: int) -> str:
     n = int(n)
     if n < 10**12:
@@ -158,19 +160,6 @@ def fmt_num(n: int) -> str:
             val = Decimal(n) / Decimal(div)
             return f"{val:.2f}".rstrip("0").rstrip(".") + f" {suf}"
     return str(n)
-
-def fmt_bal_detail(n: int) -> str:
-    n = int(n)
-    short = fmt_num(n)
-    if n < 10**12:
-        return f"<b>{short} 💵</b>"
-    s = str(n)
-    digits = len(s)
-    zeros = len(s) - len(s.rstrip("0"))
-    return (
-        f"<b>{short} 💵</b>\n"
-        f"   └ <i>Всего цифр: {digits} · Нулей на конце: {zeros} (10^{digits - 1})</i>"
-    )
 
 def get_luck(chat, uid) -> float:
     r = db.execute("SELECT mult FROM luck WHERE chat=? AND uid=?", (GLOBAL_CHAT, uid)).fetchone()
@@ -223,6 +212,7 @@ def claim_bonus(chat, uid):
 
     db.execute("INSERT OR REPLACE INTO users VALUES(?,?,?,?)", (GLOBAL_CHAT, uid, str(bal + amount), today))
     return amount
+
 
 # ------------------- быстрое меню на / -------------------
 async def setup_bot_commands():
@@ -534,7 +524,7 @@ async def cmd_bal(m: Message):
     await m.answer(
         f"🪪 <b>ПРОФИЛЬ · {name}</b>\n"
         f"<blockquote>"
-        f"💵 Баланс: {fmt_bal_detail(bal)}\n"
+        f"💵 Баланс: <b>{fmt_full_num(bal)} 💵</b>\n"
         f"🍀 Удача: <b>x{fmt_luck(luck)}</b>\n"
         f"💸 Лимит сегодня: {lim_text}"
         f"</blockquote>",
