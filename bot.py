@@ -21,7 +21,7 @@ BOT_TOKEN = os.environ["BOT_TOKEN"]
 WEBHOOK_URL = os.environ.get("WEBHOOK_URL", "").rstrip("/")
 PORT = int(os.environ.get("PORT", 8080))
 ADMIN_ID = int(os.environ.get("ADMIN_ID", 0))
-DAILY_TRANSFER_LIMIT = 10_000_000
+DAILY_TRANSFER_LIMIT = 10
 CHANNEL_ID = "@extracoinbott"
 CHANNEL_URL = "https://t.me/extracoinbott"
 
@@ -876,14 +876,14 @@ def shop_main_text(chat: int, uid: int) -> str:
     title, rank, extra_lim = get_shop_profile(uid)
     cur_title = format_title_html(title) if title else "<b>Нет</b>"
     cur_rank = format_title_html(rank) if rank else "<b>Нет</b>"
-    cur_limit = fmt_num(DAILY_TRANSFER_LIMIT + extra_lim)
+    cur_limit = DAILY_TRANSFER_LIMIT + extra_lim
     return (
         f"🛒 <b>МАГАЗИН ИГРОВОГО КЛУБА</b>\n"
         f"<blockquote>"
         f"💵 Твой баланс: <b>{fmt_num(bal)} 💵</b>\n"
         f"🏷 Титул (в топе): {cur_title}\n"
         f"🎖 Звание (в профиле): {cur_rank}\n"
-        f"💸 Дневной лимит переводов: <b>{cur_limit} 💵</b>"
+        f"💸 Дневной лимит переводов: <b>{cur_limit} переводов</b>"
         f"</blockquote>\n"
         f"👇 Выбери раздел магазина:"
     )
@@ -975,15 +975,15 @@ async def cb_shop_nav(c: CallbackQuery):
         price = get_limit_upgrade_price(extra)
         level = max(0, int(extra) // LIMIT_UPGRADE_STEP)
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text=f"➕ Расширить +{fmt_num(LIMIT_UPGRADE_STEP)} ({fmt_num(price)} 💵)", callback_data=f"shpb|lim|{uid}")],
+            [InlineKeyboardButton(text=f"➕ Расширить +{LIMIT_UPGRADE_STEP} перевод ({fmt_num(price)} 💵)", callback_data=f"shpb|lim|{uid}")],
             [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"shp|main|{uid}")],
         ])
         text = (
             f"💸 <b>МАГАЗИН · ЛИМИТ ПЕРЕВОДОВ</b>\n"
             f"<blockquote>"
-            f"📊 Текущий лимит: <b>{fmt_num(cur_lim)} 💵 / день</b>\n"
+            f"📊 Текущий лимит: <b>{cur_lim} переводов / день</b>\n"
             f"🔢 Куплено улучшений: <b>{level}</b>\n"
-            f"⬆️ Следующее улучшение: <b>+{fmt_num(LIMIT_UPGRADE_STEP)} 💵</b> навсегда\n"
+            f"⬆️ Следующее улучшение: <b>+{LIMIT_UPGRADE_STEP} перевод</b> навсегда\n"
             f"🏷 Цена улучшения: <b>{fmt_num(price)} 💵</b> <i>(цена ×2 после каждой покупки)</i>"
             f"</blockquote>\n"
             f"💵 Баланс: <b>{fmt_num(bal)} 💵</b>"
@@ -1118,20 +1118,20 @@ async def cb_shop_buy(c: CallbackQuery):
         level = max(0, int(new_extra) // LIMIT_UPGRADE_STEP)
 
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text=f"➕ Расширить +{fmt_num(LIMIT_UPGRADE_STEP)} ({fmt_num(next_price)} 💵)", callback_data=f"shpb|lim|{uid}")],
+            [InlineKeyboardButton(text=f"➕ Расширить +{LIMIT_UPGRADE_STEP} перевод ({fmt_num(next_price)} 💵)", callback_data=f"shpb|lim|{uid}")],
             [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"shp|main|{uid}")],
         ])
         text = (
             f"💸 <b>МАГАЗИН · ЛИМИТ ПЕРЕВОДОВ</b>\n"
             f"<blockquote>"
-            f"📊 Текущий лимит: <b>{fmt_num(DAILY_TRANSFER_LIMIT + new_extra)} 💵 / день</b>\n"
+            f"📊 Текущий лимит: <b>{DAILY_TRANSFER_LIMIT + new_extra} переводов / день</b>\n"
             f"🔢 Куплено улучшений: <b>{level}</b>\n"
-            f"⬆️ Следующее улучшение: <b>+{fmt_num(LIMIT_UPGRADE_STEP)} 💵</b> навсегда\n"
+            f"⬆️ Следующее улучшение: <b>+{LIMIT_UPGRADE_STEP} перевод</b> навсегда\n"
             f"🏷 Цена улучшения: <b>{fmt_num(next_price)} 💵</b> <i>(цена ×2 после каждой покупки)</i>"
             f"</blockquote>\n"
             f"💵 Баланс: <b>{fmt_num(row(chat, uid)[0])} 💵</b>"
         )
-        await c.answer(f"✅ Лимит увеличен на +{fmt_num(LIMIT_UPGRADE_STEP)} 💵!", show_alert=True)
+        await c.answer(f"✅ Лимит увеличен на +{LIMIT_UPGRADE_STEP} перевод в день!", show_alert=True)
         return await c.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
 
     # Покупка звания (для Профиля)
