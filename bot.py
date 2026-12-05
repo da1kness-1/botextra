@@ -1495,7 +1495,7 @@ def render_crash_flight(lobby: dict, mult: float) -> str:
         if p["cashed_mult"]:
             lines.append(f"✅ {name}: <b>+{fmt_num(p['won_amount'])} 💵</b> (x{p['cashed_mult']:.2f})")
         else:
-            cur_win = int(p["bet"] * mult)
+            cur_win = int(Decimal(p["bet"]) * Decimal(str(mult)))
             lines.append(f"🚀 {name}: {fmt_num(p['bet'])} → <b>{fmt_num(cur_win)} 💵</b>")
     return (
         f"🚀 <b>CRASH · РАКЕТА ЛЕТИТ!</b>\n"
@@ -1645,7 +1645,7 @@ async def _run_crash_round(chat_id: int, lobby: dict):
     CRASH_LOBBIES.pop(chat_id, None)
     for uid, p in lobby["players"].items():
         if p["cashed_mult"] is None:
-            amount = int(p["bet"] * 100.0)
+            amount = int(Decimal(p["bet"]) * Decimal("100"))
             p["cashed_mult"] = 100.0
             p["won_amount"] = amount
             setbal(chat_id, uid, row(chat_id, uid)[0] + amount)
@@ -1726,7 +1726,7 @@ async def cb_crash_multi_cash(c: CallbackQuery):
         return await c.answer(f"Ты уже забрал выигрыш на x{p['cashed_mult']:.2f}!", show_alert=True)
 
     mult = lobby["cur_mult"]
-    amount = int(p["bet"] * mult)
+    amount = int(Decimal(p["bet"]) * Decimal(str(mult)))
     p["cashed_mult"] = mult
     p["won_amount"] = amount
 
