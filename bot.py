@@ -111,8 +111,10 @@ db.execute(
     """CREATE TABLE IF NOT EXISTS shop_profile(
     uid BIGINT PRIMARY KEY,
     title TEXT DEFAULT '',
+    rank TEXT DEFAULT '',
     extra_limit NUMERIC DEFAULT 0)"""
 )
+db.execute("ALTER TABLE shop_profile ADD COLUMN IF NOT EXISTS rank TEXT DEFAULT ''")
 
 GLOBAL_CHAT = 0
 MAX_PLAYER_LUCK = 10.0
@@ -122,7 +124,8 @@ LUCK_BASE_PRICE = 50_000
 # Цветовая редкость:
 # 🟦 Базовый (синий) | 🟩 Редкий (зелёный) | 🟪 Эпический (фиолетовый) | 🟥 Мифический (красный) | 🟨 Золотой (жёлтый)
 
-SHOP_TITLES = {
+# Звания (покупаются в магазине -> отображаются в Профиле)
+SHOP_RANKS = {
     "vip": ("🟦 💎 VIP", 50_000_000_000_000),                         # Базовый · 50 T
     "magnate": ("🟩 🎩 Магнат", 5_000_000_000_000_000),                # Редкий · 5 Qa
     "sheikh": ("🟪 🕌 Шейх", 500_000_000_000_000_000),                 # Эпический · 500 Qa
@@ -132,7 +135,7 @@ SHOP_TITLES = {
 LIMIT_UPGRADE_STEP = 50_000_000_000_000   # +50 T к лимиту переводов
 LIMIT_UPGRADE_PRICE = 25_000_000_000_000  # Стартовая цена 25 T (дальше x2)
 
-# Обычный кейс (10 T)
+# Обычный кейс (10 T) -> Титулы (отображаются в Топе)
 CASE_STD_PRICE = 10_000_000_000_000
 CASE_STD_TITLES = [
     ("🟦 🎲 Везунчик", 15),       # Базовый · 15%
@@ -141,8 +144,8 @@ CASE_STD_TITLES = [
     ("🟥 👑 Легенда клуба", 1),   # Мифический · 1%
 ]
 
-# Элитный кейс (1 Sp = 10^24)
-CASE_ELITE_PRICE = 10**24
+# Элитный кейс (1 Qi = 10^18) -> Титулы (отображаются в Топе)
+CASE_ELITE_PRICE = 10**18
 CASE_ELITE_TITLES = [
     ("🟩 ⚡ Повелитель удачи", 15),      # Редкий · 15%
     ("🟪 🔱 Император", 10),            # Эпический · 10%
@@ -154,7 +157,6 @@ SUFFIXES = [
     (10**33, "Dc"), (10**30, "No"), (10**27, "Oc"), (10**24, "Sp"),
     (10**21, "Sx"), (10**18, "Qi"), (10**15, "Qa"), (10**12, "T"),
 ]
-
 def format_title_html(title: str) -> str:
     if not title:
         return ""
@@ -162,24 +164,32 @@ def format_title_html(title: str) -> str:
         return f"<b><code>{html.escape(title)}</code></b>"
     return f"<b>{html.escape(title)}</b>"
 
-def get_shop_profile(uid: int) -> tuple[str, int]:
-    r = db.execute("SELECT title, extra_limit FROM shop_profile WHERE uid=?", (uid,)).fetchone()
-    return (r[0] or "", int(r[1] or 0)) if r else ("", 0)
+def get_shop_profile(uid: int) -> tuple[str, str, int]:
+    r = db.execute("SELECT title, rank, extra_limit FROM shop_profile WHERE uid=?", (uid,)).fetchone()
+    return (r[0] or "", r[1] or "", int(r[2] or 0)) if r else ("", "", 0)
 
 def set_user_title(uid: int, title: str):
-    _, extra = get_shop_profile(uid)
+    _, rank, extra = get_shop_profile(uid)
     db.execute(
-        "INSERT INTO shop_profile (uid, title, extra_limit) VALUES (%s, %s, %s) "
+        "INSERT INTO shop_profile (uid, title, rank, extra_limit) VALUES (%s, %s, %s, %s) "
         "ON CONFLICT (uid) DO UPDATE SET title = EXCLUDED.title",
-        (uid, title, str(extra)),
+        (uid, title, rank, str(extra)),
+    )
+
+def set_user_rank(uid: int, rank: str):
+    title, _, extra = get_shop_profile(uid)
+    db.execute(
+        "INSERT INTO shop_profile (uid, title, rank, extra_limit) VALUES (%s, %s, %s, %s) "
+        "ON CONFLICT (uid) DO UPDATE SET rank = EXCLUDED.rank",
+        (uid, title, rank, str(extra)),
     )
 
 def add_user_extra_limit(uid: int, add_lim: int):
-    title, extra = get_shop_profile(uid)
+    title, rank, extra = get_shop_profile(uid)
     db.execute(
-        "INSERT INTO shop_profile (uid, title, extra_limit) VALUES (%s, %s, %s) "
+        "INSERT INTO shop_profile (uid, title, rank, extra_limit) VALUES (%s, %s, %s, %s) "
         "ON CONFLICT (uid) DO UPDATE SET extra_limit = EXCLUDED.extra_limit",
-        (uid, title, str(extra + int(add_lim))),
+        (uid, title, rank, str(extra + int(add_lim))),
     )
 
 def get_limit_upgrade_price(extra_lim: int) -> int:
@@ -415,7 +425,7 @@ def spend(m: Message, bet: int):
 @dp.message(F.text.lower().in_({"меню", "📋 меню", "помощь", "правила"}))
 async def cmd_start(m: Message):
     track_chat_user(m.chat.id, m.from_user.id)
-    kb = get_main_kb(m.from_user.id) if m.chat.type == "private" else None
+    kb = get_main_kb(m.from_user.id, is_private=(m.chat.type == "private"))
     await m.answer(get_setting("menu_text", MENU), reply_markup=kb, parse_mode="HTML")
 
 @dp.message(Command("balance"))
@@ -425,17 +435,17 @@ async def cmd_balance(m: Message):
     chat = m.chat.id
     bal = row(chat, uid)[0]
     luck = get_luck(chat, uid)
-    u_title, extra_lim = get_shop_profile(uid)
+    _, u_rank, extra_lim = get_shop_profile(uid)
     _, sent, unlimited = get_transfer_info(chat, uid)
 
     total_lim = DAILY_TRANSFER_LIMIT + extra_lim
     left_lim = "Безлимит ♾" if unlimited else f"{fmt_num(max(0, total_lim - sent))} / {fmt_num(total_lim)} 💵"
-    title_line = f"🏷 Титул: {format_title_html(u_title)}\n" if u_title else ""
+    rank_line = f"🎖 Звание: {format_title_html(u_rank)}\n" if u_rank else ""
 
     await m.answer(
         f"💼 <b>ПРОФИЛЬ · {html.escape(m.from_user.first_name or 'Игрок')}</b>\n"
         f"<blockquote>"
-        f"{title_line}"
+        f"{rank_line}"
         f"💵 Баланс: <b>{fmt_num(bal)} 💵</b>\n"
         f"🍀 Удача: <b>x{fmt_luck(luck)}</b>\n"
         f"💸 Остаток лимита переводов: <b>{left_lim}</b>"
@@ -540,7 +550,7 @@ async def cmd_transfer(m: Message):
     if bal < amount:
         return await m.reply(f"❌ Не хватает 💵. Твой баланс: <b>{fmt_num(bal)} 💵</b>", parse_mode="HTML")
 
-    _, extra_lim = get_shop_profile(sender.id)
+    _, _, extra_lim = get_shop_profile(sender.id)
     _, sent, unlimited = get_transfer_info(chat, sender.id)
     total_lim = DAILY_TRANSFER_LIMIT + extra_lim
 
@@ -810,27 +820,25 @@ async def cmd_admin_limits(m: Message):
         await m.answer(f"👑 Игроку {html.escape(target.first_name)} сброшен потраченный за сегодня лимит!", parse_mode="HTML")
 
 # ------------------- МАГАЗИН (Часть 1: Меню и навигация) -------------------
-def get_limit_upgrade_price(extra_lim: int) -> int:
-    level = max(0, int(extra_lim) // LIMIT_UPGRADE_STEP)
-    return LIMIT_UPGRADE_PRICE * (2 ** level)
-
 def shop_main_kb(uid: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📦 Кейсы с титулами", callback_data=f"shp|cases|{uid}")],
-        [InlineKeyboardButton(text="👑 Статусы для Топа", callback_data=f"shp|titles|{uid}")],
+        [InlineKeyboardButton(text="📦 Кейсы с титулами (для Топа)", callback_data=f"shp|cases|{uid}")],
+        [InlineKeyboardButton(text="🎖 Звания (для Профиля)", callback_data=f"shp|ranks|{uid}")],
         [InlineKeyboardButton(text="💸 Лимит переводов", callback_data=f"shp|limit|{uid}")],
     ])
 
 def shop_main_text(chat: int, uid: int) -> str:
     bal = row(chat, uid)[0]
-    title, extra_lim = get_shop_profile(uid)
+    title, rank, extra_lim = get_shop_profile(uid)
     cur_title = format_title_html(title) if title else "<b>Нет</b>"
+    cur_rank = format_title_html(rank) if rank else "<b>Нет</b>"
     cur_limit = fmt_num(DAILY_TRANSFER_LIMIT + extra_lim)
     return (
         f"🛒 <b>МАГАЗИН ИГРОВОГО КЛУБА</b>\n"
         f"<blockquote>"
         f"💵 Твой баланс: <b>{fmt_num(bal)} 💵</b>\n"
-        f"🏷 Текущий титул: {cur_title}\n"
+        f"🏷 Титул (в топе): {cur_title}\n"
+        f"🎖 Звание (в профиле): {cur_rank}\n"
         f"💸 Дневной лимит переводов: <b>{cur_limit} 💵</b>"
         f"</blockquote>\n"
         f"👇 Выбери раздел магазина:"
@@ -867,7 +875,8 @@ async def cb_shop_nav(c: CallbackQuery):
         text = (
             f"📦 <b>МАГАЗИН · КЕЙСЫ С ТИТУЛАМИ</b>\n"
             f"<blockquote>"
-            f"🎨 <i>Редкость: 🟦 Базовый · 🟩 Редкий · 🟪 Эпический · 🟥 Мифический · 🟨 Золотой</i>\n\n"
+            f"🎨 <i>Редкость: 🟦 Базовый · 🟩 Редкий · 🟪 Эпический · 🟥 Мифический · 🟨 Золотой</i>\n"
+            f"🏆 <i>Выбитый титул отображается рядом с именем в Топе!</i>\n\n"
             f"📦 <b>Обычный кейс</b> — {fmt_num(CASE_STD_PRICE)} 💵\n"
             f"• 🟦 🎲 Везунчик (15%)\n"
             f"• 🟩 💰 Богач (10%)\n"
@@ -879,31 +888,31 @@ async def cb_shop_nav(c: CallbackQuery):
             f"• 🟪 🔱 Император (10%)\n"
             f"• 🟥 <code>🌌 Миллиардер Галактики</code> (5%)\n"
             f"• 🟨 <code>🐉 Бог Казино</code> (1%)\n"
-            f"• 💵 От 200 Qi до 3.5 Sp 💵 (69%)"
+            f"• 💵 От 200 Qa до 3.5 Qi 💵 (69%)"
             f"</blockquote>\n"
             f"💵 Баланс: <b>{fmt_num(bal)} 💵</b>"
         )
         await c.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
 
-    elif section == "titles":
+    elif section == "ranks":
         rows_kb = []
         lines = []
-        for code, (label, price) in SHOP_TITLES.items():
+        for code, (label, price) in SHOP_RANKS.items():
             lines.append(f"• {format_title_html(label)} — {fmt_num(price)} 💵")
-            rows_kb.append([InlineKeyboardButton(text=f"Купить {label}", callback_data=f"shpb|title_{code}|{uid}")])
+            rows_kb.append([InlineKeyboardButton(text=f"Купить {label}", callback_data=f"shpb|rank_{code}|{uid}")])
         rows_kb.append([InlineKeyboardButton(text="⬅️ Назад", callback_data=f"shp|main|{uid}")])
         text = (
-            f"👑 <b>МАГАЗИН · СТАТУСЫ</b>\n"
+            f"🎖 <b>МАГАЗИН · ЗВАНИЯ</b>\n"
             f"<blockquote>"
             + "\n".join(lines)
-            + f"\n\n<i>Статус отображается в профиле и во всех топах!</i>"
+            + f"\n\n<i>Купленное звание отображается в твоём профиле (по команде б)!</i>"
             f"</blockquote>\n"
             f"💵 Баланс: <b>{fmt_num(bal)} 💵</b>"
         )
         await c.message.edit_text(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows_kb), parse_mode="HTML")
 
     elif section == "limit":
-        _, extra = get_shop_profile(uid)
+        _, _, extra = get_shop_profile(uid)
         cur_lim = DAILY_TRANSFER_LIMIT + extra
         price = get_limit_upgrade_price(extra)
         level = max(0, int(extra) // LIMIT_UPGRADE_STEP)
@@ -964,7 +973,7 @@ async def build_top_text(chat_id: int, mode: str) -> str:
                 name = (await bot.get_chat(uid)).first_name or "Игрок"
         except Exception:
             pass
-        u_title, _ = get_shop_profile(uid)
+        u_title, _, _ = get_shop_profile(uid)
         badge = f" [{format_title_html(u_title)}]" if u_title else ""
         rows_txt.append(f"{medals[i]} {html.escape(name)}{badge} — <b>{fmt_num(bal)} 💵</b>")
 
@@ -1006,7 +1015,7 @@ async def cb_shop_buy(c: CallbackQuery):
 
     # Покупка расширения лимита (цена ×2 после каждой покупки)
     if item == "lim":
-        _, extra = get_shop_profile(uid)
+        _, _, extra = get_shop_profile(uid)
         price = get_limit_upgrade_price(extra)
         if bal < price:
             return await c.answer(f"Не хватает 💵! Нужно {fmt_num(price)}", show_alert=True)
@@ -1033,21 +1042,21 @@ async def cb_shop_buy(c: CallbackQuery):
         await c.answer(f"✅ Лимит увеличен на +{fmt_num(LIMIT_UPGRADE_STEP)} 💵!", show_alert=True)
         return await c.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
 
-    # Покупка статуса
-    if item.startswith("title_"):
-        code = item.replace("title_", "")
-        label, price = SHOP_TITLES[code]
-        cur_title, _ = get_shop_profile(uid)
-        if cur_title == label:
-            return await c.answer("У тебя уже установлен этот статус!", show_alert=True)
+    # Покупка звания (для Профиля)
+    if item.startswith("rank_"):
+        code = item.replace("rank_", "")
+        label, price = SHOP_RANKS[code]
+        _, cur_rank, _ = get_shop_profile(uid)
+        if cur_rank == label:
+            return await c.answer("У тебя уже установлено это звание!", show_alert=True)
         if bal < price:
             return await c.answer(f"Не хватает 💵! Нужно {fmt_num(price)}", show_alert=True)
         setbal(chat, uid, bal - price)
-        set_user_title(uid, label)
-        await c.answer(f"👑 Статус «{label}» куплен и установлен!", show_alert=True)
+        set_user_rank(uid, label)
+        await c.answer(f"🎖 Звание «{label}» куплено и установлено в профиль!", show_alert=True)
         return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
 
-    # Открытие обычного или элитного кейса
+    # Открытие обычного или элитного кейса -> Титул (для Топа)
     if item in ("case_std", "case_elite"):
         is_elite = item == "case_elite"
         price = CASE_ELITE_PRICE if is_elite else CASE_STD_PRICE
@@ -1059,7 +1068,7 @@ async def cb_shop_buy(c: CallbackQuery):
 
         setbal(chat, uid, bal - price)
         roll = random.randint(1, 100)
-        cur_title, _ = get_shop_profile(uid)
+        cur_title, _, _ = get_shop_profile(uid)
 
         won_title = None
         acc = 0
@@ -1076,10 +1085,10 @@ async def cb_shop_buy(c: CallbackQuery):
                 prize_text = f"♻️ Выпал дубликат титула {format_title_html(won_title)}!\nКомпенсация: <b>+{fmt_num(comp)} 💵</b>"
             else:
                 set_user_title(uid, won_title)
-                prize_text = f"🎉 НОВЫЙ ТИТУЛ:\n{format_title_html(won_title)} (установлен в профиль!)"
+                prize_text = f"🎉 НОВЫЙ ТИТУЛ ДЛЯ ТОПА:\n{format_title_html(won_title)} (установлен в Топе!)"
         else:
             if is_elite:
-                win_coins = random.randint(2, 35) * (10**23)
+                win_coins = random.randint(2, 35) * (10**17)
             else:
                 win_coins = random.randint(2, 35) * (10**12)
             setbal(chat, uid, row(chat, uid)[0] + win_coins)
