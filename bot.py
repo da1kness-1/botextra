@@ -120,8 +120,6 @@ db.execute(
 db.execute("ALTER TABLE shop_profile ADD COLUMN IF NOT EXISTS rank TEXT DEFAULT ''")
 db.execute("ALTER TABLE shop_profile ADD COLUMN IF NOT EXISTS saved_title TEXT DEFAULT ''")
 db.execute("ALTER TABLE shop_profile ADD COLUMN IF NOT EXISTS saved_rank TEXT DEFAULT ''")
-db.execute("UPDATE shop_profile SET extra_limit = 1 WHERE extra_limit >= 1000")
-db.execute("UPDATE transfers SET sent = 10 WHERE sent > 10")
 
 GLOBAL_CHAT = 0
 MAX_PLAYER_LUCK = 10.0
@@ -2116,7 +2114,7 @@ async def _run_crash_round(chat_id: int, lobby: dict):
         if all(p["cashed_mult"] is not None for p in lobby["players"].values()):
             lobby["state"] = "ended"
             CRASH_LOBBIES.pop(chat_id, None)
-            await _safe_edit_final(msg, render_crash_end(lobby, crash_at))
+            await _safe_edit_final(msg, render_crash_end(lobby, lobby["cur_mult"]))
             return
 
         if cur < 5.00:
@@ -2153,7 +2151,7 @@ async def _run_crash_round(chat_id: int, lobby: dict):
 
     await _safe_edit_final(msg, render_crash_end(lobby, 100.0, max_reached=True))
 
-@dp.message(lambda m: m.text and m.text.strip().lower() in {"краш", "краж", "/crash"})
+@dp.message(lambda m: m.text and m.text.strip().lower() in {"краш", "/crash"})
 async def cmd_crash_multi(m: Message):
     chat_id = m.chat.id
     if chat_id in CRASH_LOBBIES:
@@ -2237,7 +2235,7 @@ async def cb_crash_multi_cash(c: CallbackQuery):
     if all(pl["cashed_mult"] is not None for pl in lobby["players"].values()):
         lobby["state"] = "ended"
         CRASH_LOBBIES.pop(chat_id, None)
-        await _safe_edit_final(lobby["msg"], render_crash_end(lobby, lobby["crash_at"]))
+        await _safe_edit_final(lobby["msg"], render_crash_end(lobby, lobby["cur_mult"]))
 
 # ---------------- вебхук / поллинг ----------------
 async def webhook_handler(request: web.Request):
