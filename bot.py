@@ -159,6 +159,19 @@ def fmt_num(n: int) -> str:
             return f"{val:.2f}".rstrip("0").rstrip(".") + f" {suf}"
     return str(n)
 
+def fmt_bal_detail(n: int) -> str:
+    n = int(n)
+    short = fmt_num(n)
+    if n < 10**12:
+        return f"<b>{short} 💵</b>"
+    s = str(n)
+    digits = len(s)
+    zeros = len(s) - len(s.rstrip("0"))
+    return (
+        f"<b>{short} 💵</b>\n"
+        f"   └ <i>Всего цифр: {digits} · Нулей на конце: {zeros} (10^{digits - 1})</i>"
+    )
+
 def get_luck(chat, uid) -> float:
     r = db.execute("SELECT mult FROM luck WHERE chat=? AND uid=?", (GLOBAL_CHAT, uid)).fetchone()
     return round(float(r[0]), 2) if r else 1.0
@@ -505,7 +518,7 @@ async def adm_save_rules(m: Message):
 @dp.message(F.text.lower().in_({"меню", "📋 меню", "помощь", "правила"}))
 async def cmd_start(m: Message):
     track_chat_user(m.chat.id, m.from_user.id)
-    await m.answer(MENU,  parse_mode="HTML")
+    await m.answer(MENU, parse_mode="HTML")
 
 @dp.message(Command("balance", "bal", "баланс"))
 @dp.message(F.text.lower().in_({"б", "баланс", "💵 баланс"}))
@@ -521,11 +534,10 @@ async def cmd_bal(m: Message):
     await m.answer(
         f"🪪 <b>ПРОФИЛЬ · {name}</b>\n"
         f"<blockquote>"
-        f"💵 Баланс: <b>{fmt_num(bal)} 💵</b>\n"
+        f"💵 Баланс: {fmt_bal_detail(bal)}\n"
         f"🍀 Удача: <b>x{fmt_luck(luck)}</b>\n"
         f"💸 Лимит сегодня: {lim_text}"
         f"</blockquote>",
-        
         parse_mode="HTML",
     )
 
@@ -576,7 +588,6 @@ async def cmd_bonus(m: Message):
         await m.answer(
             "⏳ <b>Ежедневный бонус уже забран!</b>\n"
             "<blockquote>Возвращайся завтра за новой наградой 🐱</blockquote>",
-            
             parse_mode="HTML",
         )
     else:
@@ -587,7 +598,6 @@ async def cmd_bonus(m: Message):
             f"✨ Начислено: <b>+{fmt_num(got)} 💵</b>\n"
             f"💵 Текущий баланс: <b>{fmt_num(bal)} 💵</b>"
             f"</blockquote>",
-            
             parse_mode="HTML",
         )
 
