@@ -270,29 +270,28 @@ def reset_daily_sent(chat, uid):
     db.execute("INSERT OR REPLACE INTO transfers VALUES(?,?,?,?,?)", (GLOBAL_CHAT, uid, today, "0", unlimited))
 
 def claim_bonus(chat, uid):
-today = datetime.date.today().isoformat()
-bal, bday = row(chat, uid)
-if bday == today:
-return None
-luck = get_luck(GLOBAL_CHAT, uid)
-min_bonus = min(600_000, int(100_000 + (luck - 1.0) * 33_000))
-amount = random.randint(min_bonus // 1000, 1000) * 1000
-db.execute("INSERT OR REPLACE INTO users VALUES(?,?,?,?)", (GLOBAL_CHAT, uid, str(bal + amount), today))
-return amount
+    today = datetime.date.today().isoformat()
+    bal, bday = row(chat, uid)
+    if bday == today:
+        return None
+    luck = get_luck(GLOBAL_CHAT, uid)
+    min_bonus = min(600_000, int(100_000 + (luck - 1.0) * 33_000))
+    amount = random.randint(min_bonus // 1000, 1000) * 1000
+    db.execute("INSERT OR REPLACE INTO users VALUES(?,?,?,?)", (GLOBAL_CHAT, uid, str(bal + amount), today))
+    return amount
 
-
-------------------- быстрое меню на / -------------------
+# ------------------- быстрое меню на / -------------------
 
 async def setup_bot_commands():
-commands = [
-BotCommand(command="start", description="📋 Главное меню и список игр"),
-BotCommand(command="balance", description="💵 Проверить баланс, удачу и лимит"),
-BotCommand(command="shop", description="🛒 Магазин кейсов, титулов и лимитов"),
-BotCommand(command="bonus", description="🎁 Забрать ежедневный бонус"),
-BotCommand(command="top", description="🏆 Топ богачей чата"),
-BotCommand(command="help", description="ℹ️ Правила и команды"),
-]
-await bot.set_my_commands(commands)
+    commands = [
+        BotCommand(command="start", description="📋 Главное меню и список игр"),
+        BotCommand(command="balance", description="💵 Проверить баланс, удачу и лимит"),
+        BotCommand(command="shop", description="🛒 Магазин кейсов, титулов и лимитов"),
+        BotCommand(command="bonus", description="🎁 Забрать ежедневный бонус"),
+        BotCommand(command="top", description="🏆 Топ богачей чата"),
+        BotCommand(command="help", description="ℹ️ Правила и команды"),
+    ]
+    await bot.set_my_commands(commands)
 
 # ------------------- общие -------------------
 GAMES = {}
