@@ -296,19 +296,19 @@ async def setup_bot_commands():
 # ------------------- общие (Часть 1: Клавиатуры, меню и игровые помощники) -------------------
 GAMES = {}
 
-def get_main_kb(uid: int) -> ReplyKeyboardMarkup:
+def get_main_kb(uid: int, is_private: bool = True) -> ReplyKeyboardMarkup:
     rows = [
         [KeyboardButton(text="💵 Баланс"), KeyboardButton(text="🎁 Бонус")],
         [KeyboardButton(text="🍀 Удача"), KeyboardButton(text="🛒 Магазин")],
         [KeyboardButton(text="🏆 Топ"), KeyboardButton(text="📋 Меню")],
     ]
-    if is_admin(uid):
+    if is_private and is_admin(uid):
         rows.append([KeyboardButton(text="👑 Админ")])
     return ReplyKeyboardMarkup(
         keyboard=rows,
         resize_keyboard=True,
-        is_persistent=False,
-        selective=True,
+        is_persistent=True,
+        selective=False,
     )
 
 def admin_inline_kb() -> InlineKeyboardMarkup:
