@@ -21,6 +21,9 @@ WEBHOOK_URL = os.environ.get("WEBHOOK_URL", "").rstrip("/")
 PORT = int(os.environ.get("PORT", 8080))
 ADMIN_ID = int(os.environ.get("ADMIN_ID", 0))
 DAILY_TRANSFER_LIMIT = 10_000_000
+CHANNEL_ID = "@extracoinbott"
+CHANNEL_URL = "https://t.me/extracoinbott"
+
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
@@ -339,6 +342,88 @@ async def check_bet(m: Message, bet: int) -> bool:
 
 def spend(m: Message, bet: int):
     setbal(m.chat.id, m.from_user.id, row(m.chat.id, m.from_user.id)[0] - bet)
+
+# ------------------- ПРОВЕРКА ПОДПИСКИ -------------------
+from aiogram import BaseMiddleware
+
+BOT_TRIGGERS = (
+    "/", "б", "баланс", "бонус", "удача", "топ", "меню", "помощь", "правила",
+    "админ", "мины", "джокер", "21", "блэкджек", "бж", "куб", "рул", "лог",
+    "казино", "краш", "краж", "ставка", "ст", "п ", "выдать", "забрать",
+    "себе", "безлимит", "вернутьлимит", "сброслимит",
+    "💵", "🎁", "🍀", "🏆", "📋", "👑", "🌍",
+)
+
+def is_bot_command(text: str) -> bool:
+    if not text:
+        return False
+    t = text.strip().lower()
+    if t.startswith(BOT_TRIGGERS):
+        return True
+    if len(t) > 1 and t[0] == "п" and t[1:].lstrip().replace(" ", "").replace(".", "").replace(",", "").isdigit():
+        return True
+    return False
+
+def sub_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📢 Подписаться на канал", url=CHANNEL_URL)],
+        [InlineKeyboardButton(text="✅ Я подписался", callback_data="check_sub")],
+    ])
+
+async def is_subscribed(uid: int) -> bool:
+    if is_admin(uid):
+        return True
+    try:
+        member = await bot.get_chat_member(chat_id=CHANNEL_ID, user_id=uid)
+        return member.status in ("member", "administrator", "creator")
+    except Exception as e:
+        logging.warning(f"Ошибка проверки подписки: {e}")
+        return True
+
+class SubMiddleware(BaseMiddleware):
+    async def __call__(self, handler, event, data):
+        user = getattr(event, "from_user", None)
+        if not user or user.is_bot:
+            return await handler(event, data)
+
+        if isinstance(event, CallbackQuery) and event.data == "check_sub":
+            return await handler(event, data)
+
+        # В групповом чате проверяем подписку только если игрок вызывает команду бота
+        if isinstance(event, Message) and event.chat.type != "private":
+            if not is_bot_command(event.text):
+                return await handler(event, data)
+
+        if not await is_subscribed(user.id):
+            mention = html.escape(user.first_name or "Игрок")
+            text = (
+                f"🔒 <b>ДОСТУП ОГРАНИЧЕН · {mention}</b>\n\n"
+                "Чтобы начать играть в бота, подпишись на наш новостной канал, "
+                "а затем нажми кнопку <b>«✅ Я подписался»</b>!"
+            )
+            if isinstance(event, Message):
+                await event.reply(text, reply_markup=sub_kb(), parse_mode="HTML")
+            elif isinstance(event, CallbackQuery):
+                await event.answer("Сначала подпишись на канал! 📢", show_alert=True)
+                await event.message.answer(text, reply_markup=sub_kb(), parse_mode="HTML")
+            return
+
+        return await handler(event, data)
+
+dp.message.middleware(SubMiddleware())
+dp.callback_query.middleware(SubMiddleware())
+
+@dp.callback_query(F.data == "check_sub")
+async def cb_check_sub(c: CallbackQuery):
+    if await is_subscribed(c.from_user.id):
+        await c.answer("Спасибо за подписку! Доступ открыт 🎉", show_alert=True)
+        try:
+            await c.message.delete()
+        except Exception:
+            pass
+        await c.message.answer(MENU, parse_mode="HTML")
+    else:
+        await c.answer("❌ Ты ещё не подписался на канал! Подпишись и нажми снова.", show_alert=True)
 
 # ------------------- АДМИН-ПАНЕЛЬ -------------------
 ADMIN_WAIT_RULES: set[int] = set()
