@@ -226,6 +226,29 @@ def track_chat_user(chat, uid):
             (chat, uid),
         )
 
+def track_user_info(user):
+    if user and not user.is_bot and user.username:
+        db.execute(
+            "INSERT INTO user_names (uid, username) VALUES (%s, %s) "
+            "ON CONFLICT (uid) DO UPDATE SET username = EXCLUDED.username",
+            (user.id, user.username.lower()),
+        )
+
+async def resolve_target_uid(chat_id: int, who: str) -> int | None:
+    who = who.strip()
+    if who.isdigit():
+        return int(who)
+    uname = who.lstrip("@").lower()
+    r = db.execute("SELECT uid FROM user_names WHERE username=?", (uname,)).fetchone()
+    if r:
+        return int(r[0])
+    try:
+        member = await bot.get_chat_member(chat_id, f"@{uname}")
+        track_user_info(member.user)
+        return member.user.id
+    except Exception:
+        return None
+
 def get_setting(key: str, default: str) -> str:
     r = db.execute("SELECT val FROM settings WHERE key=?", (key,)).fetchone()
     return r[0] if r else default
@@ -244,8 +267,16 @@ def setbal(chat, uid, v):
     val_str = str(max(0, int(v)))
     db.execute("INSERT OR REPLACE INTO users VALUES(?,?,?,?)", (GLOBAL_CHAT, uid, val_str, bday))
 
+def get_luck_bonus_pct(mult: float) -> float:
+    if mult <= 1.0:
+        return 0.0
+    if mult <= 10.0:
+        return round(((mult - 1.0) / 9.0) * 4.0, 2)
+    return round(min(50.0, 4.0 + ((mult - 10.0) / 90.0) * 46.0), 2)
+
 def fmt_luck(mult: float) -> str:
-    return f"{mult:g}"
+    pct = get_luck_bonus_pct(mult)
+    return f"+{pct:g}%"
 
 def fmt_full_num(n: int) -> str:
     return f"{int(n):,}".replace(",", " ")
@@ -351,9 +382,9 @@ def admin_inline_kb() -> InlineKeyboardMarkup:
             InlineKeyboardButton(text="💵 +1 000 000", callback_data="adm|add|1000000"),
         ],
         [
-            InlineKeyboardButton(text="🍀 x1 (обычная)", callback_data="adm|luck|1"),
-            InlineKeyboardButton(text="🍀 x10", callback_data="adm|luck|10"),
-            InlineKeyboardButton(text="🍀 x100", callback_data="adm|luck|100"),
+            InlineKeyboardButton(text="🍀 +0% (сброс)", callback_data="adm|luck|1"),
+            InlineKeyboardButton(text="🍀 +4% (макс. игрок)", callback_data="adm|luck|10"),
+            InlineKeyboardButton(text="🍀 +50% (админ)", callback_data="adm|luck|100"),
         ],
         [
             InlineKeyboardButton(text="📝 Изменить правила", callback_data="adm|rules|0"),
@@ -370,7 +401,7 @@ MENU = (
     "<blockquote>"
     "💵 <code>б</code> / <code>баланс</code> — профиль и лимит\n"
     "🎁 <code>бонус</code> — ежедневная награда (до 1 000 000 💵)\n"
-    "🍀 <code>удача</code> — прокачка множителя выигрышей\n"
+    "🍀 <code>удача</code> — прокачка шанса победы (до +4%)\n"
     "🛒 <code>магазин</code> — кейсы с титулами, статусы и лимит\n"
     "💸 <code>п [сумма]</code> — перевод игроку ответом (до 100 T, 10 раз/день)\n"
     "🏆 <code>топ</code> · 🌍 <code>топ мира</code> — рейтинги богачей"
@@ -409,24 +440,24 @@ def new_game(chat, uid, kind, bet, **extra):
     }
     return gid
 
-def calc_win(bet: int, mult: float, luck: float) -> int:
-    return int(Decimal(bet) * Decimal(str(mult)) * Decimal(str(luck)))
+def calc_win(bet: int, mult: float, luck: float = 1.0) -> int:
+    return int(Decimal(bet) * Decimal(str(mult)))
 
 def get_balance_difficulty(bal: int) -> float:
     if bal < 1_000_000:
         return 1.0
     elif bal < 1_000_000_000:
-        return 0.75
+        return 0.85
     elif bal < 10**12:               # До 1 T
-        return 0.50
+        return 0.70
     elif bal < 10**15:               # До 1 Qa
-        return 0.30
+        return 0.50
     elif bal < 10**18:               # До 1 Qi
-        return 0.15
+        return 0.35
     elif bal < 50 * (10**18):        # От 1 Qi до 50 Qi
-        return 0.05
-    else:                            # От 50 Qi и выше — мягкое и незаметное снижение удачи (1.5%)
-        return 0.015
+        return 0.25
+    else:                            # От 50 Qi и выше
+        return 0.15
 
 def lucky_roll(chat, uid, base_win: bool) -> bool:
     bal = row(chat, uid)[0]
@@ -434,7 +465,6 @@ def lucky_roll(chat, uid, base_win: bool) -> bool:
 
     if base_win:
         if bal >= 50 * (10**18) and not is_admin(uid):
-            # Мягкий налог 24% вместо 20% — почти незаметно в моменте, но работает на дистанции
             if random.random() < 0.24:
                 return False
         elif bal >= 10**12 and not is_admin(uid):
@@ -444,28 +474,20 @@ def lucky_roll(chat, uid, base_win: bool) -> bool:
         return True
 
     luck = get_luck(chat, uid)
-    if luck <= 1.0:
+    bonus_pct = get_luck_bonus_pct(luck)
+    if bonus_pct <= 0.0:
         return False
 
-    if luck <= 10.0:
-        boost = 1.0 + (luck - 1.0) / 9.0
-    else:
-        boost = 2.0 + min(1.0, (luck - 10.0) / 90.0) * 3.0
-
-    base_save = 1.0 - (1.0 / boost)
-    final_save_chance = base_save * diff
-    return random.random() < final_save_chance
+    scale = 1.0 if bal < 10**15 else max(0.5, diff + 0.3)
+    extra_win_chance = (bonus_pct / 100.0) * scale
+    return random.random() < extra_win_chance
 
 def win(g, mult):
-    luck = g.get("luck") if g.get("luck") is not None else get_luck(g["chat"], g["uid"])
-    amount = calc_win(g["bet"], mult, luck)
+    amount = calc_win(g["bet"], mult)
     setbal(g["chat"], g["uid"], row(g["chat"], g["uid"])[0] + amount)
     return amount
 
 def win_text(chat, uid, amount: int) -> str:
-    luck = get_luck(chat, uid)
-    if luck > 1.0:
-        return f"+{fmt_num(amount)} 💵 (с удачей 🍀 x{fmt_luck(luck)})!"
     return f"+{fmt_num(amount)} 💵!"
 
 def lose(g):
@@ -517,7 +539,7 @@ async def cmd_balance(m: Message):
         f"<blockquote>"
         f"{rank_line}"
         f"💵 Баланс: <b>{fmt_num(bal)} 💵</b>\n"
-        f"🍀 Удача: <b>x{fmt_luck(luck)}</b>\n"
+        f"🍀 Удача: <b>{fmt_luck(luck)} к шансу победы</b>\n"
         f"💸 Остаток лимита переводов: <b>{left_lim}</b>"
         f"</blockquote>",
         parse_mode="HTML",
@@ -554,7 +576,7 @@ def render_luck_text(chat: int, uid: int) -> tuple[str, InlineKeyboardMarkup | N
         text = (
             f"🍀 <b>УДАЧА · МАКСИМУМ</b>\n"
             f"<blockquote>"
-            f"✨ Текущий множитель: <b>x{fmt_luck(cur_luck)}</b>\n"
+            f"✨ Текущий бонус: <b>{fmt_luck(cur_luck)} к шансу победы</b>\n"
             f"🏆 Достигнут максимальный уровень удачи для игрока!"
             f"</blockquote>"
         )
@@ -563,10 +585,10 @@ def render_luck_text(chat: int, uid: int) -> tuple[str, InlineKeyboardMarkup | N
     text = (
         f"🍀 <b>ПРОКАЧКА УДАЧИ</b>\n"
         f"<blockquote>"
-        f"✨ Текущая удача: <b>x{fmt_luck(cur_luck)}</b>\n"
-        f"⬆️ Следующий уровень: <b>x{fmt_luck(next_luck)}</b>\n"
+        f"✨ Текущая удача: <b>{fmt_luck(cur_luck)} к шансу победы</b>\n"
+        f"⬆️ Следующий уровень: <b>{fmt_luck(next_luck)} к шансу победы</b>\n"
         f"🏷 Стоимость улучшения: <b>{fmt_num(price)} 💵</b>\n"
-        f"💡 <i>Удача увеличивает выигрыши и даёт шанс спасти ставку при проигрыше!</i>"
+        f"💡 <i>Удача увеличивает вероятность победы в играх!</i>"
         f"</blockquote>\n"
         f"💵 Твой баланс: <b>{fmt_num(bal)} 💵</b>"
     )
@@ -595,7 +617,7 @@ async def cb_luck_upgrade(c: CallbackQuery):
 
     setbal(chat, uid, bal - price)
     set_luck(chat, uid, next_luck)
-    await c.answer(f"🍀 Удача улучшена до x{fmt_luck(next_luck)}!", show_alert=True)
+    await c.answer(f"🍀 Удача улучшена до {fmt_luck(next_luck)}!", show_alert=True)
 
     text, kb = render_luck_text(chat, uid)
     await c.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
@@ -694,6 +716,8 @@ class SubMiddleware(BaseMiddleware):
         user = getattr(event, "from_user", None)
         if not user or user.is_bot:
             return await handler(event, data)
+
+        track_user_info(user)
 
         if isinstance(event, CallbackQuery) and event.data == "check_sub":
             return await handler(event, data)
