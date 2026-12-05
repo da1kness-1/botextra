@@ -69,7 +69,7 @@ class PGWrapper:
             cur = self.conn.cursor()
             cur.execute(pg_sql, params)
             return cur
-        except psycopg2.OperationalError:
+        except (psycopg2.OperationalError, psycopg2.InterfaceError):
             self.conn = psycopg2.connect(self.url, connect_timeout=15)
             self.conn.autocommit = True
             cur = self.conn.cursor()
@@ -109,11 +109,16 @@ db.execute(
     chat BIGINT, uid BIGINT,
     PRIMARY KEY(chat, uid))"""
 )
+db.execute("DELETE FROM chat_members WHERE chat > 0 AND chat <> uid")
+
 db.execute(
     """CREATE TABLE IF NOT EXISTS user_names(
     uid BIGINT PRIMARY KEY,
-    username TEXT)"""
+    username TEXT,
+    first_name TEXT DEFAULT '')"""
 )
+db.execute("ALTER TABLE user_names ADD COLUMN IF NOT EXISTS first_name TEXT DEFAULT ''")
+
 db.execute(
     """CREATE TABLE IF NOT EXISTS shop_profile(
     uid BIGINT PRIMARY KEY,
@@ -225,18 +230,23 @@ def get_limit_upgrade_price(extra_lim: int) -> int:
     return LIMIT_UPGRADE_PRICE * (2 ** level)
 
 def track_chat_user(chat, uid):
-    if chat and chat != GLOBAL_CHAT and uid:
-        db.execute(
-            "INSERT INTO chat_members (chat, uid) VALUES (%s, %s) ON CONFLICT (chat, uid) DO NOTHING",
-            (chat, uid),
-        )
+    if not chat or chat == GLOBAL_CHAT or not uid:
+        return
+    if chat > 0 and chat != uid:
+        return
+    db.execute(
+        "INSERT INTO chat_members (chat, uid) VALUES (%s, %s) ON CONFLICT (chat, uid) DO NOTHING",
+        (chat, uid),
+    )
 
 def track_user_info(user):
-    if user and not user.is_bot and user.username:
+    if user and not user.is_bot:
+        uname = user.username.lower() if user.username else None
+        fname = user.first_name or "Игрок"
         db.execute(
-            "INSERT INTO user_names (uid, username) VALUES (%s, %s) "
-            "ON CONFLICT (uid) DO UPDATE SET username = EXCLUDED.username",
-            (user.id, user.username.lower()),
+            "INSERT INTO user_names (uid, username, first_name) VALUES (%s, %s, %s) "
+            "ON CONFLICT (uid) DO UPDATE SET username = COALESCE(EXCLUDED.username, user_names.username), first_name = EXCLUDED.first_name",
+            (user.id, uname, fname),
         )
 
 async def resolve_target_uid(chat_id: int, who: str) -> int | None:
@@ -1126,14 +1136,21 @@ async def build_top_text(chat_id: int, mode: str) -> str:
 
     rows_txt = []
     for i, (uid, bal) in enumerate(r):
-        name = "Игрок"
-        try:
-            if mode == "chat":
-                name = (await bot.get_chat_member(chat_id, uid)).user.first_name or "Игрок"
-            else:
-                name = (await bot.get_chat(uid)).first_name or "Игрок"
-        except Exception:
-            pass
+        r_name = db.execute("SELECT first_name FROM user_names WHERE uid=?", (uid,)).fetchone()
+        name = (r_name[0] if r_name and r_name[0] else None) or "Игрок"
+
+        if name == "Игрок":
+            try:
+                if mode == "chat":
+                    u_obj = (await bot.get_chat_member(chat_id, uid)).user
+                else:
+                    u_obj = await bot.get_chat(uid)
+                if u_obj and u_obj.first_name:
+                    name = u_obj.first_name
+                    track_user_info(u_obj)
+            except Exception:
+                pass
+
         u_title, _, _ = get_shop_profile(uid)
         badge = f" [{format_title_html(u_title)}]" if u_title else ""
         rows_txt.append(f"{medals[i]} {html.escape(name)}{badge} — <b>{fmt_num(bal)} 💵</b>")
