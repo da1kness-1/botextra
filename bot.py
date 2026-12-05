@@ -387,10 +387,25 @@ MENU = (
     "</blockquote>"
 )
 
+def cleanup_old_games():
+    now = time.time()
+    expired = [gid for gid, g in GAMES.items() if now - g.get("created_at", now) > 900]
+    for gid in expired:
+        GAMES.pop(gid, None)
+
 def new_game(chat, uid, kind, bet, **extra):
+    cleanup_old_games()
     gid = f"{uid}_{random.randint(1000,9999)}"
     luck = get_luck(chat, uid)
-    GAMES[gid] = {"chat": chat, "uid": uid, "kind": kind, "bet": bet, "luck": luck, **extra}
+    GAMES[gid] = {
+        "chat": chat,
+        "uid": uid,
+        "kind": kind,
+        "bet": bet,
+        "luck": luck,
+        "created_at": time.time(),
+        **extra,
+    }
     return gid
 
 def calc_win(bet: int, mult: float, luck: float) -> int:
@@ -401,21 +416,27 @@ def get_balance_difficulty(bal: int) -> float:
         return 1.0
     elif bal < 1_000_000_000:
         return 0.75
-    elif bal < 10**12:
+    elif bal < 10**12:               # До 1 T
         return 0.50
-    elif bal < 10**15:
+    elif bal < 10**15:               # До 1 Qa
         return 0.30
-    elif bal < 10**18:
+    elif bal < 10**18:               # До 1 Qi
         return 0.15
-    else:
+    elif bal < 50 * (10**18):        # От 1 Qi до 50 Qi
         return 0.05
+    else:                            # От 50 Qi и выше — мягкое и незаметное снижение удачи (1.5%)
+        return 0.015
 
 def lucky_roll(chat, uid, base_win: bool) -> bool:
     bal = row(chat, uid)[0]
     diff = get_balance_difficulty(bal)
 
     if base_win:
-        if bal >= 10**12 and not is_admin(uid):
+        if bal >= 50 * (10**18) and not is_admin(uid):
+            # Мягкий налог 24% вместо 20% — почти незаметно в моменте, но работает на дистанции
+            if random.random() < 0.24:
+                return False
+        elif bal >= 10**12 and not is_admin(uid):
             tax_chance = min(0.20, (1.0 - diff) * 0.22)
             if random.random() < tax_chance:
                 return False
@@ -435,7 +456,7 @@ def lucky_roll(chat, uid, base_win: bool) -> bool:
     return random.random() < final_save_chance
 
 def win(g, mult):
-    luck = g.get("luck") or get_luck(g["chat"], g["uid"])
+    luck = g.get("luck") if g.get("luck") is not None else get_luck(g["chat"], g["uid"])
     amount = calc_win(g["bet"], mult, luck)
     setbal(g["chat"], g["uid"], row(g["chat"], g["uid"])[0] + amount)
     return amount
