@@ -273,7 +273,7 @@ def get_luck_upgrade_info(cur_luck: float):
         return None, None
     level = max(0, round((cur_luck - 1.0) / LUCK_STEP))
     next_luck = round(min(MAX_PLAYER_LUCK, 1.0 + (level + 1) * LUCK_STEP), 1)
-    price = LUCK_BASE_PRICE * (2 ** level)
+    price = int(LUCK_BASE_PRICE * (2.3 ** level))
     return next_luck, price
 
 def get_transfer_info(chat, uid):
@@ -395,9 +395,31 @@ def new_game(chat, uid, kind, bet, **extra):
 def calc_win(bet: int, mult: float, luck: float) -> int:
     return int(Decimal(bet) * Decimal(str(mult)) * Decimal(str(luck)))
 
+def get_balance_difficulty(bal: int) -> float:
+    if bal < 1_000_000:
+        return 1.0
+    elif bal < 1_000_000_000:
+        return 0.75
+    elif bal < 10**12:
+        return 0.50
+    elif bal < 10**15:
+        return 0.30
+    elif bal < 10**18:
+        return 0.15
+    else:
+        return 0.05
+
 def lucky_roll(chat, uid, base_win: bool) -> bool:
+    bal = row(chat, uid)[0]
+    diff = get_balance_difficulty(bal)
+
     if base_win:
+        if bal >= 10**12 and not is_admin(uid):
+            tax_chance = min(0.20, (1.0 - diff) * 0.22)
+            if random.random() < tax_chance:
+                return False
         return True
+
     luck = get_luck(chat, uid)
     if luck <= 1.0:
         return False
@@ -407,8 +429,9 @@ def lucky_roll(chat, uid, base_win: bool) -> bool:
     else:
         boost = 2.0 + min(1.0, (luck - 10.0) / 90.0) * 3.0
 
-    save_chance = 1.0 - (1.0 / boost)
-    return random.random() < save_chance
+    base_save = 1.0 - (1.0 / boost)
+    final_save_chance = base_save * diff
+    return random.random() < final_save_chance
 
 def win(g, mult):
     luck = g.get("luck") or get_luck(g["chat"], g["uid"])
@@ -1507,13 +1530,22 @@ def format_table(g, reveal_dealer: bool = False) -> str:
         f"</blockquote>"
     )
 
-def roll_21_outcome() -> str:
+def roll_21_outcome(bal: int = 0) -> str:
     r = random.random()
-    if r < 0.30:
-        return "win"   # 30% победа
-    elif r < 0.40:
-        return "draw"  # 10% ничья
-    return "lose"      # 60% проигрыш
+    if bal < 10**9:
+        win_p, draw_p = 0.35, 0.45
+    elif bal < 10**13:
+        win_p, draw_p = 0.25, 0.35
+    elif bal < 10**16:
+        win_p, draw_p = 0.18, 0.25
+    else:
+        win_p, draw_p = 0.12, 0.17
+
+    if r < win_p:
+        return "win"
+    elif r < draw_p:
+        return "draw"
+    return "lose"
 
 def draw_smart_card(deck: list[str], hand: list[str], want_safe: bool) -> str:
     if not deck:
@@ -1532,7 +1564,8 @@ async def cmd_cards(m: Message):
     if not await check_bet(m, bet):
         return
     mode = "bj" if m.text.lower().startswith(("блэкджек", "бж")) else "21"
-    outcome = roll_21_outcome()
+    bal = row(m.chat.id, m.from_user.id)[0]
+    outcome = roll_21_outcome(bal)
     deck = new_deck()
     random.shuffle(deck)
 
@@ -1895,7 +1928,7 @@ async def cmd_casino(m: Message):
     await asyncio.sleep(2.2)
 
     g = {"bet": bet, "chat": m.chat.id, "uid": m.from_user.id}
-    if mult > 0:
+    if mult > 0 and lucky_roll(m.chat.id, m.from_user.id, True):
         amount = win(g, mult)
         label = "🔥 ДЖЕКПОТ 777 (x10)!" if mult == 10.0 else (
             "🎉 Три одинаковых (x3)!" if mult == 3.0 else "✨ Два одинаковых (x1.5)!"
@@ -1903,16 +1936,16 @@ async def cmd_casino(m: Message):
         await m.reply(f"{label}\nЗабрал {win_text(g['chat'], g['uid'], amount)}")
     else:
         lose(g)
-        await m.reply("💥 Все символы разные. Ставка сгорела.")
+        await m.reply("💥 Символы не сыграли. Ставка сгорела.")
 
 # ------------------- КРАШ МУЛЬТИПЛЕЕР (🚀) - Часть 1 -------------------
 CRASH_LOBBIES: dict[int, dict] = {}  # chat_id -> активный раунд в чате
 
 def gen_crash_point() -> float:
-    if random.random() < 0.05:
+    if random.random() < 0.09:
         return 1.00
     r = random.random()
-    crash = 0.96 / (1.0 - r)
+    crash = 0.90 / (1.0 - r)
     return round(min(100.0, max(1.01, crash)), 2)
 
 def crash_lobby_kb(chat_id: int) -> InlineKeyboardMarkup:
