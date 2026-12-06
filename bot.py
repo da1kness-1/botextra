@@ -469,7 +469,10 @@ def admin_inline_kb() -> InlineKeyboardMarkup:
             InlineKeyboardButton(text="🍀 +50% (админ)", callback_data="adm|luck|100"),
         ],
         [
-            InlineKeyboardButton(text="📝 Изменить правила", callback_data="adm|rules|0"),
+            InlineKeyboardButton(text="⚖️ Регулятор экономики", callback_data="adm|eco|0"),
+        ],
+        [
+ InlineKeyboardButton(text="📝 Изменить правила", callback_data="adm|rules|0"),
         ],
         [
             InlineKeyboardButton(text="🗑 Обнулить баланс", callback_data="adm|zero|0"),
