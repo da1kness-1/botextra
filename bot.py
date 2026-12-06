@@ -1227,6 +1227,81 @@ async def cb_shop_nav(c: CallbackQuery):
 
     await c.answer()
 
+# ------------------- ТОП -------------------
+def top_kb(mode: str) -> InlineKeyboardMarkup:
+    if mode == "chat":
+        btn = InlineKeyboardButton(text="🌍 Показать топ мира", callback_data="top|world")
+    else:
+        btn = InlineKeyboardButton(text="🏆 Показать топ чата", callback_data="top|chat")
+    return InlineKeyboardMarkup(inline_keyboard=[[btn]])
+
+async def build_top_text(chat_id: int, mode: str) -> str:
+    medals = ["🥇", "🥈", "🥉", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"]
+    if mode == "world":
+        title = "🌍 <b>ТОП МИРА · ВСЕ ЧАТЫ БОТА</b>"
+        r = db.execute(
+            "SELECT uid, bal FROM users WHERE chat=? ORDER BY bal DESC LIMIT 10",
+            (GLOBAL_CHAT,),
+        ).fetchall()
+    else:
+        title = "🏆 <b>ТОП БОГАЧЕЙ ЧАТА</b>"
+        r = db.execute(
+            """SELECT u.uid, u.bal FROM users u
+               JOIN chat_members cm ON u.uid = cm.uid
+               WHERE u.chat=? AND cm.chat=?
+               ORDER BY u.bal DESC LIMIT 10""",
+            (GLOBAL_CHAT, chat_id),
+        ).fetchall()
+
+    if not r:
+        return f"{title}\n<blockquote>Пока пусто. Сделай первую ставку!</blockquote>"
+
+    rows_txt = []
+    for i, (uid, bal) in enumerate(r):
+        r_name = db.execute("SELECT first_name FROM user_names WHERE uid=?", (uid,)).fetchone()
+        name = (r_name[0] if r_name and r_name[0] else None) or "Игрок"
+
+        if name == "Игрок":
+            try:
+                if mode == "chat":
+                    u_obj = (await bot.get_chat_member(chat_id, uid)).user
+                else:
+                    u_obj = await bot.get_chat(uid)
+                if u_obj and u_obj.first_name:
+                    name = u_obj.first_name
+                    track_user_info(u_obj)
+            except Exception:
+                pass
+
+        u_title, _, _ = get_shop_profile(uid)
+        badge = f" [{format_title_html(u_title)}]" if u_title else ""
+        rows_txt.append(f"{medals[i]} {html.escape(name)}{badge} — <b>{fmt_num(bal)} 💵</b>")
+
+    return f"{title}\n<blockquote>" + "\n".join(rows_txt) + "</blockquote>"
+
+@dp.message(Command("top", "топ"))
+@dp.message(F.text.lower().in_({"топ", "🏆 топ", "топ чата"}))
+async def cmd_top(m: Message):
+    track_chat_user(m.chat.id, m.from_user.id)
+    text = await build_top_text(m.chat.id, "chat")
+    await m.answer(text, reply_markup=top_kb("chat"), parse_mode="HTML")
+
+@dp.message(F.text.lower().in_({"топ мира", "мировой топ", "🌍 топ мира"}))
+async def cmd_top_world(m: Message):
+    track_chat_user(m.chat.id, m.from_user.id)
+    text = await build_top_text(m.chat.id, "world")
+    await m.answer(text, reply_markup=top_kb("world"), parse_mode="HTML")
+
+@dp.callback_query(F.data.startswith("top|"))
+async def cb_top_switch(c: CallbackQuery):
+    mode = c.data.split("|")[1]
+    text = await build_top_text(c.message.chat.id, mode)
+    try:
+        await c.message.edit_text(text, reply_markup=top_kb(mode), parse_mode="HTML")
+    except Exception:
+        pass
+    await c.answer()
+
 # ------------------- МАГАЗИН (Часть 2: Покупки и кейсы) -------------------
 @dp.callback_query(F.data.startswith("shpb|"))
 async def cb_shop_buy(c: CallbackQuery):
