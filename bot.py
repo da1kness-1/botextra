@@ -135,6 +135,8 @@ db.execute("ALTER TABLE shop_profile ADD COLUMN IF NOT EXISTS prestige_lvl INTEG
 db.execute("ALTER TABLE shop_profile ADD COLUMN IF NOT EXISTS prestige_pts INTEGER DEFAULT 0")
 db.execute("ALTER TABLE shop_profile ADD COLUMN IF NOT EXISTS prestige_luck_lvl INTEGER DEFAULT 0")
 db.execute("ALTER TABLE shop_profile ADD COLUMN IF NOT EXISTS prestige_bonus_lvl INTEGER DEFAULT 0")
+db.execute("ALTER TABLE shop_profile ADD COLUMN IF NOT EXISTS inv_titles TEXT DEFAULT ''")
+db.execute("ALTER TABLE shop_profile ADD COLUMN IF NOT EXISTS inv_ranks TEXT DEFAULT ''")
 
 GLOBAL_CHAT = 0
 MAX_PLAYER_LUCK = 10.0
@@ -199,6 +201,20 @@ def get_saved_cosmetics(uid: int) -> tuple[str, str]:
     s_rank = r[3] or r[1] or ""
     return s_title, s_rank
 
+def get_inventory(uid: int) -> tuple[list[str], list[str]]:
+    r = db.execute("SELECT title, rank, saved_title, saved_rank, inv_titles, inv_ranks FROM shop_profile WHERE uid=?", (uid,)).fetchone()
+    if not r:
+        return [], []
+    titles = [x for x in (r[4] or "").split("|") if x]
+    ranks = [x for x in (r[5] or "").split("|") if x]
+    for old_t in (r[0], r[2]):
+        if old_t and old_t not in titles:
+            titles.append(old_t)
+    for old_r in (r[1], r[3]):
+        if old_r and old_r not in ranks:
+            ranks.append(old_r)
+    return titles, ranks
+
 def get_prestige_info(uid: int) -> tuple[int, int, int, int]:
     r = db.execute(
         "SELECT prestige_lvl, prestige_pts, prestige_luck_lvl, prestige_bonus_lvl FROM shop_profile WHERE uid=?",
@@ -215,11 +231,12 @@ def add_prestige(uid: int):
     title, rank, _ = get_shop_profile(uid)
     s_title, s_rank = get_saved_cosmetics(uid)
     p_lvl, p_pts, p_luck, p_bonus = get_prestige_info(uid)
+    inv_t, inv_r = get_inventory(uid)
     db.execute(
-        "INSERT INTO shop_profile (uid, title, rank, extra_limit, saved_title, saved_rank, prestige_lvl, prestige_pts, prestige_luck_lvl, prestige_bonus_lvl) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
-        "ON CONFLICT (uid) DO UPDATE SET extra_limit = 0, prestige_lvl = EXCLUDED.prestige_lvl, prestige_pts = EXCLUDED.prestige_pts",
-        (uid, title, rank, "0", s_title, s_rank, p_lvl + 1, p_pts + 1, p_luck, p_bonus),
+        "INSERT INTO shop_profile (uid, title, rank, extra_limit, saved_title, saved_rank, prestige_lvl, prestige_pts, prestige_luck_lvl, prestige_bonus_lvl, inv_titles, inv_ranks) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+        "ON CONFLICT (uid) DO UPDATE SET extra_limit = 0, prestige_lvl = EXCLUDED.prestige_lvl, prestige_pts = EXCLUDED.prestige_pts, inv_titles = EXCLUDED.inv_titles, inv_ranks = EXCLUDED.inv_ranks",
+        (uid, title, rank, "0", s_title, s_rank, p_lvl + 1, p_pts + 1, p_luck, p_bonus, "|".join(inv_t), "|".join(inv_r)),
     )
 
 def spend_prestige_pts(uid: int, cost: int, add_luck: int = 0, add_bonus: int = 0):
@@ -236,23 +253,31 @@ def spend_prestige_pts(uid: int, cost: int, add_luck: int = 0, add_bonus: int = 
 def set_user_title(uid: int, title: str, save_to_wardrobe: bool = True):
     _, rank, extra = get_shop_profile(uid)
     s_title, s_rank = get_saved_cosmetics(uid)
+    inv_t, inv_r = get_inventory(uid)
     if save_to_wardrobe and title:
         s_title = title
+        if title not in inv_t:
+            inv_t.append(title)
     db.execute(
-        "INSERT INTO shop_profile (uid, title, rank, extra_limit, saved_title, saved_rank) VALUES (%s, %s, %s, %s, %s, %s) "
-        "ON CONFLICT (uid) DO UPDATE SET title = EXCLUDED.title, saved_title = EXCLUDED.saved_title",
-        (uid, title, rank, str(extra), s_title, s_rank),
+        "INSERT INTO shop_profile (uid, title, rank, extra_limit, saved_title, saved_rank, inv_titles, inv_ranks) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
+        "ON CONFLICT (uid) DO UPDATE SET title = EXCLUDED.title, saved_title = EXCLUDED.saved_title, inv_titles = EXCLUDED.inv_titles",
+        (uid, title, rank, str(extra), s_title, s_rank, "|".join(inv_t), "|".join(inv_r)),
     )
 
 def set_user_rank(uid: int, rank: str, save_to_wardrobe: bool = True):
     title, _, extra = get_shop_profile(uid)
     s_title, s_rank = get_saved_cosmetics(uid)
+    inv_t, inv_r = get_inventory(uid)
     if save_to_wardrobe and rank:
         s_rank = rank
+        if rank not in inv_r:
+            inv_r.append(rank)
     db.execute(
-        "INSERT INTO shop_profile (uid, title, rank, extra_limit, saved_title, saved_rank) VALUES (%s, %s, %s, %s, %s, %s) "
-        "ON CONFLICT (uid) DO UPDATE SET rank = EXCLUDED.rank, saved_rank = EXCLUDED.saved_rank",
-        (uid, title, rank, str(extra), s_title, s_rank),
+        "INSERT INTO shop_profile (uid, title, rank, extra_limit, saved_title, saved_rank, inv_titles, inv_ranks) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
+        "ON CONFLICT (uid) DO UPDATE SET rank = EXCLUDED.rank, saved_rank = EXCLUDED.saved_rank, inv_ranks = EXCLUDED.inv_ranks",
+        (uid, title, rank, str(extra), s_title, s_rank, "|".join(inv_t), "|".join(inv_r)),
     )
 
 def add_user_extra_limit(uid: int, add_lim: int):
@@ -267,7 +292,6 @@ def add_user_extra_limit(uid: int, add_lim: int):
 def get_limit_upgrade_price(extra_lim: int) -> int:
     level = max(0, int(extra_lim) // LIMIT_UPGRADE_STEP)
     return LIMIT_UPGRADE_PRICE * (2 ** level)
-
 def track_chat_user(chat, uid):
     if not chat or chat == GLOBAL_CHAT or not uid:
         return
@@ -420,7 +444,8 @@ def get_main_kb(uid: int, is_private: bool = True) -> ReplyKeyboardMarkup:
     rows = [
         [KeyboardButton(text="💵 Баланс"), KeyboardButton(text="🎁 Бонус")],
         [KeyboardButton(text="🍀 Удача"), KeyboardButton(text="🛒 Магазин")],
-        [KeyboardButton(text="🏆 Топ"), KeyboardButton(text="📋 Меню")],
+        [KeyboardButton(text="🎒 Инвентарь"), KeyboardButton(text="🏆 Топ")],
+        [KeyboardButton(text="📋 Меню")],
     ]
     if is_private and is_admin(uid):
         rows.append([KeyboardButton(text="👑 Админ")])
@@ -458,7 +483,8 @@ MENU = (
     "💵 <code>б</code> / <code>баланс</code> — профиль и лимит\n"
     "🎁 <code>бонус</code> — ежедневная награда (до 1 000 000 💵)\n"
     "🍀 <code>удача</code> — прокачка шанса победы (до +4%)\n"
-    "🛒 <code>магазин</code> — кейсы с титулами, статусы и лимит\n"
+    "🛒 <code>магазин</code> — кейсы, звания, лимит и перерождение\n"
+    "🎒 <code>инвентарь</code> — коллекция твоих титулов и званий\n"
     "💸 <code>п [сумма]</code> — перевод игроку ответом (до 100 T, 10 раз/день)\n"
     "🏆 <code>топ</code> · 🌍 <code>топ мира</code> — рейтинги богачей"
     "</blockquote>\n\n"
@@ -759,11 +785,12 @@ async def cmd_transfer(m: Message):
 
 # ------------------- ПРОВЕРКА ПОДПИСКИ -------------------
 BOT_TRIGGERS = (
-    "/", "б", "баланс", "бонус", "удача", "магазин", "топ", "меню", "помощь", "правила",
+    "/", "б", "баланс", "бонус", "удача", "магазин", "инвентарь", "инв",
+    "топ", "меню", "помощь", "правила",
     "админ", "мины", "джокер", "21", "блэкджек", "бж", "куб", "рул", "лог",
     "казино", "краш", "ставка", "ст", "п ", "выдать", "забрать",
     "себе", "безлимит", "вернутьлимит", "сброслимит",
-    "💵", "🎁", "🍀", "🛒", "🏆", "📋", "👑", "🌍",
+    "💵", "🎁", "🍀", "🛒", "🎒", "🏆", "📋", "👑", "🌍",
 )
 
 def is_bot_command(text: str) -> bool:
@@ -1210,6 +1237,7 @@ async def cb_shop_buy(c: CallbackQuery):
 
     chat = c.message.chat.id
     bal = row(chat, uid)[0]
+    inv_t, inv_r = get_inventory(uid)
 
     # Перерождение и покупки за очки престижа
     if item == "rebirth":
@@ -1226,7 +1254,7 @@ async def cb_shop_buy(c: CallbackQuery):
         new_lvl, _, _, _ = get_prestige_info(uid)
         await c.answer(
             f"⭐ Поздравляем! Перерождение {new_lvl} уровня!\n"
-            f"Получено +1 ⭐ (Баланс, удача и лимит переводов сброшены, титулы и звания сохранены)",
+            f"Получено +1 ⭐ (Баланс, удача и лимит переводов сброшены, инвентарь сохранён)",
             show_alert=True,
         )
         return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
@@ -1250,21 +1278,25 @@ async def cb_shop_buy(c: CallbackQuery):
         return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
 
     if item == "p_title":
+        if "🟨 🌟 Повелитель Вселенной" in inv_t:
+            return await c.answer("Этот титул уже есть в твоём инвентаре!", show_alert=True)
         _, p_pts, _, _ = get_prestige_info(uid)
         if p_pts < 2:
             return await c.answer("Не хватает очков престижа (нужно 2 ⭐)!", show_alert=True)
         spend_prestige_pts(uid, 2)
         set_user_title(uid, "🟨 🌟 Повелитель Вселенной", save_to_wardrobe=True)
-        await c.answer("🌟 Эксклюзивный титул установлен в Топе!", show_alert=True)
+        await c.answer("🌟 Эксклюзивный титул добавлен в инвентарь и установлен в Топе!", show_alert=True)
         return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
 
     if item == "p_rank":
+        if "🟨 💠 Бессмертный" in inv_r:
+            return await c.answer("Это звание уже есть в твоём инвентаре!", show_alert=True)
         _, p_pts, _, _ = get_prestige_info(uid)
         if p_pts < 3:
             return await c.answer("Не хватает очков престижа (нужно 3 ⭐)!", show_alert=True)
         spend_prestige_pts(uid, 3)
         set_user_rank(uid, "🟨 💠 Бессмертный", save_to_wardrobe=True)
-        await c.answer("💠 Эксклюзивное звание установлено в Профиле!", show_alert=True)
+        await c.answer("💠 Эксклюзивное звание добавлено в инвентарь и установлено в Профиле!", show_alert=True)
         return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
 
     # Снятие / надевание титула (для Топа)
@@ -1273,7 +1305,7 @@ async def cb_shop_buy(c: CallbackQuery):
         if not cur_title:
             return await c.answer("У тебя и так не установлен титул!", show_alert=True)
         set_user_title(uid, "", save_to_wardrobe=False)
-        await c.answer("🗑 Титул снят! Его можно надеть обратно в разделе кейсов.", show_alert=True)
+        await c.answer("🗑 Титул снят! Надеть его обратно можно в Инвентаре.", show_alert=True)
         return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
 
     if item == "equip_title":
@@ -1290,7 +1322,7 @@ async def cb_shop_buy(c: CallbackQuery):
         if not cur_rank:
             return await c.answer("У тебя и так не установлено звание!", show_alert=True)
         set_user_rank(uid, "", save_to_wardrobe=False)
-        await c.answer("🗑 Звание снято! Его можно надеть обратно в разделе званий.", show_alert=True)
+        await c.answer("🗑 Звание снятo! Надеть его обратно можно в Инвентаре.", show_alert=True)
         return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
 
     if item == "equip_rank":
@@ -1334,14 +1366,13 @@ async def cb_shop_buy(c: CallbackQuery):
     if item.startswith("rank_"):
         code = item.replace("rank_", "")
         label, price = SHOP_RANKS[code]
-        _, cur_rank, _ = get_shop_profile(uid)
-        if cur_rank == label:
-            return await c.answer("У тебя уже установлено это звание!", show_alert=True)
+        if label in inv_r:
+            return await c.answer("Это звание уже куплено! Надень его в Инвентаре 🎒", show_alert=True)
         if bal < price:
             return await c.answer(f"Не хватает 💵! Нужно {fmt_num(price)}", show_alert=True)
         setbal(chat, uid, bal - price)
         set_user_rank(uid, label, save_to_wardrobe=True)
-        await c.answer(f"🎖 Звание «{label}» куплено и установлено в профиль!", show_alert=True)
+        await c.answer(f"🎖 Звание «{label}» куплено, добавлено в Инвентарь и установлено в профиль!", show_alert=True)
         return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
 
     # Открытие обычного или элитного кейса -> Титул (для Топа)
@@ -1356,7 +1387,6 @@ async def cb_shop_buy(c: CallbackQuery):
 
         setbal(chat, uid, bal - price)
         roll = random.randint(1, 100)
-        cur_title, _, _ = get_shop_profile(uid)
 
         won_title = None
         acc = 0
@@ -1367,13 +1397,13 @@ async def cb_shop_buy(c: CallbackQuery):
                 break
 
         if won_title:
-            if cur_title == won_title:
+            if won_title in inv_t:
                 comp = price // 2
                 setbal(chat, uid, row(chat, uid)[0] + comp)
-                prize_text = f"♻️ Выпал дубликат титула {format_title_html(won_title)}!\nКомпенсация: <b>+{fmt_num(comp)} 💵</b>"
+                prize_text = f"♻️ Титул {format_title_html(won_title)} уже есть в инвентаре!\nКомпенсация: <b>+{fmt_num(comp)} 💵</b>"
             else:
                 set_user_title(uid, won_title, save_to_wardrobe=True)
-                prize_text = f"🎉 НОВЫЙ ТИТУЛ ДЛЯ ТОПА:\n{format_title_html(won_title)} (установлен в Топе!)"
+                prize_text = f"🎉 НОВЫЙ ТИТУЛ ДЛЯ ТОПА:\n{format_title_html(won_title)} (добавлен в Инвентарь и надет!)"
         else:
             if is_elite:
                 win_coins = random.randint(2, 35) * (10**17)
@@ -1396,6 +1426,134 @@ async def cb_shop_buy(c: CallbackQuery):
             reply_markup=kb,
             parse_mode="HTML",
         )
+
+# ------------------- ИНВЕНТАРЬ -------------------
+def inv_main_kb(uid: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🏷 Мои титулы (для Топа)", callback_data=f"inv|titles|{uid}")],
+        [InlineKeyboardButton(text="🎖 Мои звания (для Профиля)", callback_data=f"inv|ranks|{uid}")],
+    ])
+
+def inv_main_text(uid: int) -> str:
+    cur_title, cur_rank, _ = get_shop_profile(uid)
+    inv_t, inv_r = get_inventory(uid)
+    t_view = format_title_html(cur_title) if cur_title else "<b>Нет</b>"
+    r_view = format_title_html(cur_rank) if cur_rank else "<b>Нет</b>"
+    return (
+        f"🎒 <b>ИНВЕНТАРЬ КОЛЛЕКЦИИ</b>\n"
+        f"<blockquote>"
+        f"🏷 Активный титул (в топе): {t_view}\n"
+        f"🎖 Активное звание (в профиле): {r_view}\n\n"
+        f"📦 Всего титулов в коллекции: <b>{len(inv_t)}</b>\n"
+        f"🏅 Всего званий в коллекции: <b>{len(inv_r)}</b>"
+        f"</blockquote>\n"
+        f"👇 Выбери раздел инвентаря:"
+    )
+
+@dp.message(Command("inv", "inventory"))
+@dp.message(F.text.lower().in_({"инвентарь", "инв", "🎒 инвентарь"}))
+async def cmd_inventory(m: Message):
+    uid = m.from_user.id
+    inv_t, inv_r = get_inventory(uid)
+    if not inv_t and not inv_r:
+        return await m.answer(
+            "🎒 <b>ТВОЙ ИНВЕНТАРЬ ПУСТ</b>\n"
+            "<blockquote>У тебя пока нет ни одного титула или звания.\n"
+            "Выбей титул в кейсах или купи звание в <code>магазин</code>!</blockquote>",
+            parse_mode="HTML",
+        )
+    await m.answer(inv_main_text(uid), reply_markup=inv_main_kb(uid), parse_mode="HTML")
+
+@dp.callback_query(F.data.startswith("inv|"))
+async def cb_inventory(c: CallbackQuery):
+    _, action, owner_str = c.data.split("|")
+    uid = int(owner_str)
+    if c.from_user.id != uid:
+        return await c.answer("Это не твой инвентарь ❌", show_alert=True)
+
+    cur_title, cur_rank, _ = get_shop_profile(uid)
+    inv_t, inv_r = get_inventory(uid)
+
+    if action == "main":
+        await c.message.edit_text(inv_main_text(uid), reply_markup=inv_main_kb(uid), parse_mode="HTML")
+
+    elif action == "titles":
+        if not inv_t:
+            kb = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"inv|main|{uid}")]
+            ])
+            return await c.message.edit_text(
+                "🏷 <b>МОИ ТИТУЛЫ</b>\n<blockquote>У тебя пока нет ни одного титула. Открой кейсы в магазине!</blockquote>",
+                reply_markup=kb,
+                parse_mode="HTML",
+            )
+        rows_kb = []
+        for idx, t_item in enumerate(inv_t):
+            mark = "✅ " if t_item == cur_title else "🏷 "
+            rows_kb.append([InlineKeyboardButton(text=f"{mark}{t_item}", callback_data=f"inv|sett_{idx}|{uid}")])
+        if cur_title:
+            rows_kb.append([InlineKeyboardButton(text="🗑 Снять текущий титул", callback_data=f"inv|clrt|{uid}")])
+        rows_kb.append([InlineKeyboardButton(text="⬅️ Назад", callback_data=f"inv|main|{uid}")])
+        await c.message.edit_text(
+            f"🏷 <b>МОИ ТИТУЛЫ (ОТОБРАЖАЮТСЯ В ТОПЕ)</b>\n"
+            f"<blockquote>Активный: {format_title_html(cur_title) if cur_title else '<b>Нет</b>'}</blockquote>\n"
+            f"👇 Нажми на титул, чтобы надеть:",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=rows_kb),
+            parse_mode="HTML",
+        )
+
+    elif action == "ranks":
+        if not inv_r:
+            kb = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"inv|main|{uid}")]
+            ])
+            return await c.message.edit_text(
+                "🎖 <b>МОИ ЗВАНИЯ</b>\n<blockquote>У тебя пока нет ни одного звания. Купи их в магазине!</blockquote>",
+                reply_markup=kb,
+                parse_mode="HTML",
+            )
+        rows_kb = []
+        for idx, r_item in enumerate(inv_r):
+            mark = "✅ " if r_item == cur_rank else "🎖 "
+            rows_kb.append([InlineKeyboardButton(text=f"{mark}{r_item}", callback_data=f"inv|setr_{idx}|{uid}")])
+        if cur_rank:
+            rows_kb.append([InlineKeyboardButton(text="🗑 Снять текущее звание", callback_data=f"inv|clrr|{uid}")])
+        rows_kb.append([InlineKeyboardButton(text="⬅️ Назад", callback_data=f"inv|main|{uid}")])
+        await c.message.edit_text(
+            f"🎖 <b>МОИ ЗВАНИЯ (ОТОБРАЖАЮТСЯ В ПРОФИЛЕ)</b>\n"
+            f"<blockquote>Активное: {format_title_html(cur_rank) if cur_rank else '<b>Нет</b>'}</blockquote>\n"
+            f"👇 Нажми на звание, чтобы надеть:",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=rows_kb),
+            parse_mode="HTML",
+        )
+
+    elif action.startswith("sett_"):
+        idx = int(action.split("_")[1])
+        if 0 <= idx < len(inv_t):
+            chosen = inv_t[idx]
+            set_user_title(uid, chosen, save_to_wardrobe=True)
+            await c.answer(f"✅ Титул «{chosen}» надет!", show_alert=True)
+        await c.message.edit_text(inv_main_text(uid), reply_markup=inv_main_kb(uid), parse_mode="HTML")
+
+    elif action == "clrt":
+        set_user_title(uid, "", save_to_wardrobe=False)
+        await c.answer("🗑 Титул снят!", show_alert=True)
+        await c.message.edit_text(inv_main_text(uid), reply_markup=inv_main_kb(uid), parse_mode="HTML")
+
+    elif action.startswith("setr_"):
+        idx = int(action.split("_")[1])
+        if 0 <= idx < len(inv_r):
+            chosen = inv_r[idx]
+            set_user_rank(uid, chosen, save_to_wardrobe=True)
+            await c.answer(f"✅ Звание «{chosen}» надето!", show_alert=True)
+        await c.message.edit_text(inv_main_text(uid), reply_markup=inv_main_kb(uid), parse_mode="HTML")
+
+    elif action == "clrr":
+        set_user_rank(uid, "", save_to_wardrobe=False)
+        await c.answer("🗑 Звание снято!", show_alert=True)
+        await c.message.edit_text(inv_main_text(uid), reply_markup=inv_main_kb(uid), parse_mode="HTML")
+
+    await c.answer()
 
 # ---------------- МИНЫ ----------------
 def get_mine_mult(mines: int, opened: int) -> float:
