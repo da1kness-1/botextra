@@ -131,11 +131,16 @@ db.execute(
 db.execute("ALTER TABLE shop_profile ADD COLUMN IF NOT EXISTS rank TEXT DEFAULT ''")
 db.execute("ALTER TABLE shop_profile ADD COLUMN IF NOT EXISTS saved_title TEXT DEFAULT ''")
 db.execute("ALTER TABLE shop_profile ADD COLUMN IF NOT EXISTS saved_rank TEXT DEFAULT ''")
+db.execute("ALTER TABLE shop_profile ADD COLUMN IF NOT EXISTS prestige_lvl INTEGER DEFAULT 0")
+db.execute("ALTER TABLE shop_profile ADD COLUMN IF NOT EXISTS prestige_pts INTEGER DEFAULT 0")
+db.execute("ALTER TABLE shop_profile ADD COLUMN IF NOT EXISTS prestige_luck_lvl INTEGER DEFAULT 0")
+db.execute("ALTER TABLE shop_profile ADD COLUMN IF NOT EXISTS prestige_bonus_lvl INTEGER DEFAULT 0")
 
 GLOBAL_CHAT = 0
 MAX_PLAYER_LUCK = 10.0
 LUCK_STEP = 0.2
 LUCK_BASE_PRICE = 50_000
+PRESTIGE_PRICE = 50 * (10**18)  # Стартовая цена 1-го перерождения: 50 Qi (далее x2)
 
 # Цветовая редкость:
 # 🟦 Базовый (синий) | 🟩 Редкий (зелёный) | 🟪 Эпический (фиолетовый) | 🟥 Мифический (красный) | 🟨 Золотой (жёлтый)
@@ -193,6 +198,40 @@ def get_saved_cosmetics(uid: int) -> tuple[str, str]:
     s_title = r[2] or r[0] or ""
     s_rank = r[3] or r[1] or ""
     return s_title, s_rank
+
+def get_prestige_info(uid: int) -> tuple[int, int, int, int]:
+    r = db.execute(
+        "SELECT prestige_lvl, prestige_pts, prestige_luck_lvl, prestige_bonus_lvl FROM shop_profile WHERE uid=?",
+        (uid,),
+    ).fetchone()
+    if not r:
+        return 0, 0, 0, 0
+    return int(r[0] or 0), int(r[1] or 0), int(r[2] or 0), int(r[3] or 0)
+
+def get_prestige_price(p_lvl: int) -> int:
+    return PRESTIGE_PRICE * (2 ** max(0, int(p_lvl)))
+
+def add_prestige(uid: int):
+    title, rank, _ = get_shop_profile(uid)
+    s_title, s_rank = get_saved_cosmetics(uid)
+    p_lvl, p_pts, p_luck, p_bonus = get_prestige_info(uid)
+    db.execute(
+        "INSERT INTO shop_profile (uid, title, rank, extra_limit, saved_title, saved_rank, prestige_lvl, prestige_pts, prestige_luck_lvl, prestige_bonus_lvl) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+        "ON CONFLICT (uid) DO UPDATE SET extra_limit = 0, prestige_lvl = EXCLUDED.prestige_lvl, prestige_pts = EXCLUDED.prestige_pts",
+        (uid, title, rank, "0", s_title, s_rank, p_lvl + 1, p_pts + 1, p_luck, p_bonus),
+    )
+
+def spend_prestige_pts(uid: int, cost: int, add_luck: int = 0, add_bonus: int = 0):
+    title, rank, extra = get_shop_profile(uid)
+    s_title, s_rank = get_saved_cosmetics(uid)
+    p_lvl, p_pts, p_luck, p_bonus = get_prestige_info(uid)
+    db.execute(
+        "INSERT INTO shop_profile (uid, title, rank, extra_limit, saved_title, saved_rank, prestige_lvl, prestige_pts, prestige_luck_lvl, prestige_bonus_lvl) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+        "ON CONFLICT (uid) DO UPDATE SET prestige_pts = EXCLUDED.prestige_pts, prestige_luck_lvl = EXCLUDED.prestige_luck_lvl, prestige_bonus_lvl = EXCLUDED.prestige_bonus_lvl",
+        (uid, title, rank, str(extra), s_title, s_rank, p_lvl, max(0, p_pts - cost), p_luck + add_luck, p_bonus + add_bonus),
+    )
 
 def set_user_title(uid: int, title: str, save_to_wardrobe: bool = True):
     _, rank, extra = get_shop_profile(uid)
@@ -354,8 +393,10 @@ def claim_bonus(chat, uid):
     if bday == today:
         return None
     luck = get_luck(GLOBAL_CHAT, uid)
+    _, _, _, p_bonus_lvl = get_prestige_info(uid)
     min_bonus = min(600_000, int(100_000 + (luck - 1.0) * 33_000))
-    amount = random.randint(min_bonus // 1000, 1000) * 1000
+    extra_bonus = p_bonus_lvl * 2_000_000
+    amount = (random.randint(min_bonus // 1000, 1000) * 1000) + extra_bonus
     db.execute("INSERT OR REPLACE INTO users VALUES(?,?,?,?)", (GLOBAL_CHAT, uid, str(bal + amount), today))
     return amount
 
@@ -477,15 +518,30 @@ def get_balance_difficulty(bal: int) -> float:
 def lucky_roll(chat, uid, base_win: bool) -> bool:
     bal = row(chat, uid)[0]
     diff = get_balance_difficulty(bal)
+    p_lvl, _, p_luck_lvl, _ = get_prestige_info(uid)
+
+    # Текущий потолок игрока: 0 перерождений = 50 Qi, 1 = 100 Qi, 2 = 200 Qi, 3 = 400 Qi...
+    soft_cap = PRESTIGE_PRICE * (2 ** max(0, p_lvl))
+    # Несгораемый бонус удачи из Магазина Престижа (+1.5% за уровень, макс. 5 ур.)
+    shop_bonus = min(0.075, p_luck_lvl * 0.015)
 
     if base_win:
-        if bal >= 50 * (10**18) and not is_admin(uid):
-            if random.random() < 0.24:
-                return False
-        elif bal >= 10**12 and not is_admin(uid):
-            tax_chance = min(0.20, (1.0 - diff) * 0.22)
-            if random.random() < tax_chance:
-                return False
+        if not is_admin(uid):
+            if bal >= soft_cap:
+                # Достигнут потолок без нового перерождения -> жёсткий штраф
+                hard_tax = max(0.22, 0.28 - shop_bonus)
+                if random.random() < hard_tax:
+                    return False
+            elif p_lvl > 0 and bal >= PRESTIGE_PRICE:
+                # Игрок переродился и идёт к следующему потолку -> мягкий штраф
+                soft_tax = max(0.06, 0.13 - shop_bonus)
+                if random.random() < soft_tax:
+                    return False
+            elif bal >= 10**12:
+                # Обычный налог от 1 T до 50 Qi
+                tax_chance = max(0.0, min(0.20, (1.0 - diff) * 0.22) - shop_bonus)
+                if random.random() < tax_chance:
+                    return False
         return True
 
     luck = get_luck(chat, uid)
@@ -493,7 +549,13 @@ def lucky_roll(chat, uid, base_win: bool) -> bool:
     if bonus_pct <= 0.0:
         return False
 
-    scale = 1.0 if bal < 10**15 else max(0.5, diff + 0.3)
+    if bal >= soft_cap:
+        scale = 0.45
+    elif p_lvl > 0 and bal >= PRESTIGE_PRICE:
+        scale = 0.85
+    else:
+        scale = 1.0 if bal < 10**15 else max(0.5, diff + 0.3)
+
     extra_win_chance = (bonus_pct / 100.0) * scale
     return random.random() < extra_win_chance
 
@@ -543,18 +605,22 @@ async def cmd_balance(m: Message):
     bal = row(chat, uid)[0]
     luck = get_luck(chat, uid)
     _, u_rank, extra_lim = get_shop_profile(uid)
+    p_lvl, p_pts, p_luck_lvl, _ = get_prestige_info(uid)
     _, sent, unlimited = get_transfer_info(chat, uid)
 
     total_lim = DAILY_TRANSFER_LIMIT + extra_lim
     left_lim = "Безлимит ♾" if unlimited else f"{max(0, total_lim - sent)} / {total_lim} переводов"
     rank_line = f"🎖 Звание: {format_title_html(u_rank)}\n" if u_rank else ""
+    prestige_line = f"⭐ Перерождение: <b>{p_lvl} ур.</b> (Очков престижа: <b>{p_pts} ⭐</b>)\n" if p_lvl > 0 else ""
+    p_luck_str = f" (<b>+{p_luck_lvl * 1.5:g}%</b> от престижа)" if p_luck_lvl > 0 else ""
 
     await m.answer(
         f"💼 <b>ПРОФИЛЬ · {html.escape(m.from_user.first_name or 'Игрок')}</b>\n"
         f"<blockquote>"
         f"{rank_line}"
+        f"{prestige_line}"
         f"💵 Баланс: <b>{fmt_num(bal)} 💵</b>\n"
-        f"🍀 Удача: <b>{fmt_luck(luck)} к шансу победы</b>\n"
+        f"🍀 Удача: <b>{fmt_luck(luck)}</b>{p_luck_str} <b>к шансу победы</b>\n"
         f"💸 Остаток лимита переводов: <b>{left_lim}</b>"
         f"</blockquote>",
         parse_mode="HTML",
@@ -982,11 +1048,13 @@ def shop_main_kb(uid: int) -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text="📦 Кейсы с титулами (для Топа)", callback_data=f"shp|cases|{uid}")],
         [InlineKeyboardButton(text="🎖 Звания (для Профиля)", callback_data=f"shp|ranks|{uid}")],
         [InlineKeyboardButton(text="💸 Лимит переводов", callback_data=f"shp|limit|{uid}")],
+        [InlineKeyboardButton(text="⭐ Перерождение (Престиж)", callback_data=f"shp|prestige|{uid}")],
     ])
 
 def shop_main_text(chat: int, uid: int) -> str:
     bal = row(chat, uid)[0]
     title, rank, extra_lim = get_shop_profile(uid)
+    p_lvl, p_pts, _, _ = get_prestige_info(uid)
     cur_title = format_title_html(title) if title else "<b>Нет</b>"
     cur_rank = format_title_html(rank) if rank else "<b>Нет</b>"
     cur_limit = DAILY_TRANSFER_LIMIT + extra_lim
@@ -994,6 +1062,7 @@ def shop_main_text(chat: int, uid: int) -> str:
         f"🛒 <b>МАГАЗИН ИГРОВОГО КЛУБА</b>\n"
         f"<blockquote>"
         f"💵 Твой баланс: <b>{fmt_num(bal)} 💵</b>\n"
+        f"⭐ Перерождение: <b>{p_lvl} ур.</b> (Очков престижа: <b>{p_pts} ⭐</b>)\n"
         f"🏷 Титул (в топе): {cur_title}\n"
         f"🎖 Звание (в профиле): {cur_rank}\n"
         f"💸 Дневной лимит переводов: <b>{cur_limit} переводов</b>"
@@ -1103,81 +1172,32 @@ async def cb_shop_nav(c: CallbackQuery):
         )
         await c.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
 
-    await c.answer()
+    elif section == "prestige":
+        p_lvl, p_pts, p_luck, p_bonus = get_prestige_info(uid)
+        cur_price = get_prestige_price(p_lvl)
+        next_cap = fmt_num(PRESTIGE_PRICE * (2 ** (p_lvl + 1)))
+        rows_kb = [
+            [InlineKeyboardButton(text=f"🔄 Переродиться ({fmt_num(cur_price)} 💵)", callback_data=f"shpb|rebirth|{uid}")],
+        ]
+        if p_luck < 5:
+            rows_kb.append([InlineKeyboardButton(text=f"🍀 Удача перерождения ({p_luck}/5) · 1 ⭐", callback_data=f"shpb|p_luck|{uid}")])
+        rows_kb.append([InlineKeyboardButton(text=f"🎁 +2M к бонусу ({p_bonus} ур.) · 1 ⭐", callback_data=f"shpb|p_bonus|{uid}")])
+        rows_kb.append([InlineKeyboardButton(text="🌟 Титул «Повелитель Вселенной» · 2 ⭐", callback_data=f"shpb|p_title|{uid}")])
+        rows_kb.append([InlineKeyboardButton(text="💠 Звание «Бессмертный» · 3 ⭐", callback_data=f"shpb|p_rank|{uid}")])
+        rows_kb.append([InlineKeyboardButton(text="⬅️ Назад", callback_data=f"shp|main|{uid}")])
 
-# ------------------- ТОП -------------------
-def top_kb(mode: str) -> InlineKeyboardMarkup:
-    if mode == "chat":
-        btn = InlineKeyboardButton(text="🌍 Показать топ мира", callback_data="top|world")
-    else:
-        btn = InlineKeyboardButton(text="🏆 Показать топ чата", callback_data="top|chat")
-    return InlineKeyboardMarkup(inline_keyboard=[[btn]])
+        text = (
+            f"⭐ <b>ПЕРЕРОЖДЕНИЕ И МАГАЗИН ПРЕСТИЖА</b>\n"
+            f"<blockquote>"
+            f"🔄 Уровень перерождения: <b>{p_lvl}</b> (потолок поднимется до <b>{next_cap} 💵</b>)\n"
+            f"⭐ Доступно очков престижа: <b>{p_pts} ⭐</b>\n\n"
+            f"<i>При перерождении сбрасываются <b>баланс</b>, <b>обычная удача</b> (до 0%) и <b>купленный лимит переводов</b> (до 10/день). "
+            f"Титулы, звания и бонусы за ⭐ остаются навсегда!</i>"
+            f"</blockquote>\n"
+            f"💵 Твой баланс: <b>{fmt_num(bal)} 💵</b>"
+        )
+        await c.message.edit_text(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows_kb), parse_mode="HTML")
 
-async def build_top_text(chat_id: int, mode: str) -> str:
-    medals = ["🥇", "🥈", "🥉", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"]
-    if mode == "world":
-        title = "🌍 <b>ТОП МИРА · ВСЕ ЧАТЫ БОТА</b>"
-        r = db.execute(
-            "SELECT uid, bal FROM users WHERE chat=? ORDER BY bal DESC LIMIT 10",
-            (GLOBAL_CHAT,),
-        ).fetchall()
-    else:
-        title = "🏆 <b>ТОП БОГАЧЕЙ ЧАТА</b>"
-        r = db.execute(
-            """SELECT u.uid, u.bal FROM users u
-               JOIN chat_members cm ON u.uid = cm.uid
-               WHERE u.chat=? AND cm.chat=?
-               ORDER BY u.bal DESC LIMIT 10""",
-            (GLOBAL_CHAT, chat_id),
-        ).fetchall()
-
-    if not r:
-        return f"{title}\n<blockquote>Пока пусто. Сделай первую ставку!</blockquote>"
-
-    rows_txt = []
-    for i, (uid, bal) in enumerate(r):
-        r_name = db.execute("SELECT first_name FROM user_names WHERE uid=?", (uid,)).fetchone()
-        name = (r_name[0] if r_name and r_name[0] else None) or "Игрок"
-
-        if name == "Игрок":
-            try:
-                if mode == "chat":
-                    u_obj = (await bot.get_chat_member(chat_id, uid)).user
-                else:
-                    u_obj = await bot.get_chat(uid)
-                if u_obj and u_obj.first_name:
-                    name = u_obj.first_name
-                    track_user_info(u_obj)
-            except Exception:
-                pass
-
-        u_title, _, _ = get_shop_profile(uid)
-        badge = f" [{format_title_html(u_title)}]" if u_title else ""
-        rows_txt.append(f"{medals[i]} {html.escape(name)}{badge} — <b>{fmt_num(bal)} 💵</b>")
-
-    return f"{title}\n<blockquote>" + "\n".join(rows_txt) + "</blockquote>"
-
-@dp.message(Command("top", "топ"))
-@dp.message(F.text.lower().in_({"топ", "🏆 топ", "топ чата"}))
-async def cmd_top(m: Message):
-    track_chat_user(m.chat.id, m.from_user.id)
-    text = await build_top_text(m.chat.id, "chat")
-    await m.answer(text, reply_markup=top_kb("chat"), parse_mode="HTML")
-
-@dp.message(F.text.lower().in_({"топ мира", "мировой топ", "🌍 топ мира"}))
-async def cmd_top_world(m: Message):
-    track_chat_user(m.chat.id, m.from_user.id)
-    text = await build_top_text(m.chat.id, "world")
-    await m.answer(text, reply_markup=top_kb("world"), parse_mode="HTML")
-
-@dp.callback_query(F.data.startswith("top|"))
-async def cb_top_switch(c: CallbackQuery):
-    mode = c.data.split("|")[1]
-    text = await build_top_text(c.message.chat.id, mode)
-    try:
-        await c.message.edit_text(text, reply_markup=top_kb(mode), parse_mode="HTML")
-    except Exception:
-        pass
     await c.answer()
 
 # ------------------- МАГАЗИН (Часть 2: Покупки и кейсы) -------------------
@@ -1190,6 +1210,59 @@ async def cb_shop_buy(c: CallbackQuery):
 
     chat = c.message.chat.id
     bal = row(chat, uid)[0]
+
+    # Перерождение и покупки за очки престижа
+    if item == "rebirth":
+        p_lvl, _, _, _ = get_prestige_info(uid)
+        cur_price = get_prestige_price(p_lvl)
+        if bal < cur_price:
+            return await c.answer(f"Для {p_lvl + 1}-го перерождения нужно {fmt_num(cur_price)} 💵!", show_alert=True)
+        setbal(chat, uid, 0)
+        set_luck(chat, uid, 1.0)
+        add_prestige(uid)
+        new_lvl, _, _, _ = get_prestige_info(uid)
+        await c.answer(
+            f"⭐ Поздравляем! Перерождение {new_lvl} уровня!\n"
+            f"Получено +1 ⭐ (Баланс, удача и лимит переводов сброшены, титулы и звания сохранены)",
+            show_alert=True,
+        )
+        return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
+
+    if item == "p_luck":
+        _, p_pts, p_luck, _ = get_prestige_info(uid)
+        if p_luck >= 5:
+            return await c.answer("Достигнут максимальный уровень (5/5)!", show_alert=True)
+        if p_pts < 1:
+            return await c.answer("Не хватает очков престижа (нужно 1 ⭐)!", show_alert=True)
+        spend_prestige_pts(uid, 1, add_luck=1)
+        await c.answer("🍀 Несгораемая удача перерождения улучшена (+1.5%)!", show_alert=True)
+        return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
+
+    if item == "p_bonus":
+        _, p_pts, _, _ = get_prestige_info(uid)
+        if p_pts < 1:
+            return await c.answer("Не хватает очков престижа (нужно 1 ⭐)!", show_alert=True)
+        spend_prestige_pts(uid, 1, add_bonus=1)
+        await c.answer("🎁 Ежедневный бонус навсегда увеличен на +2 000 000 💵!", show_alert=True)
+        return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
+
+    if item == "p_title":
+        _, p_pts, _, _ = get_prestige_info(uid)
+        if p_pts < 2:
+            return await c.answer("Не хватает очков престижа (нужно 2 ⭐)!", show_alert=True)
+        spend_prestige_pts(uid, 2)
+        set_user_title(uid, "🟨 🌟 Повелитель Вселенной", save_to_wardrobe=True)
+        await c.answer("🌟 Эксклюзивный титул установлен в Топе!", show_alert=True)
+        return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
+
+    if item == "p_rank":
+        _, p_pts, _, _ = get_prestige_info(uid)
+        if p_pts < 3:
+            return await c.answer("Не хватает очков престижа (нужно 3 ⭐)!", show_alert=True)
+        spend_prestige_pts(uid, 3)
+        set_user_rank(uid, "🟨 💠 Бессмертный", save_to_wardrobe=True)
+        await c.answer("💠 Эксклюзивное звание установлено в Профиле!", show_alert=True)
+        return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
 
     # Снятие / надевание титула (для Топа)
     if item == "unequip_title":
