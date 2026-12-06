@@ -2155,16 +2155,43 @@ async def cb_mines_cash(c: CallbackQuery):
     await c.answer()
 
 # ---------------- ДЖОКЕР ----------------
+MAX_JOKER_LEVEL = 6  # Максимум 6 шагов: x2 -> x4 -> x8 -> x16 -> x32 -> x64
+
 def joker_kb(gid, g):
     kb = []
     for r in range(3):
-        done = r in g["rows_open"]
-        t = f"✅ Ряд {r + 1} · Джокер" if done else f"❓ Открыть ряд {r + 1}"
-        kb.append([InlineKeyboardButton(text=t, callback_data=f"jk|{gid}|{r}")])
-    if g["rows_open"]:
+        kb.append([InlineKeyboardButton(text=f"❓ Ряд {r + 1}", callback_data=f"jk|{gid}|{r}")])
+    if g["level"] > 1:
         potential = calc_win(g["bet"], g["mult"])
         kb.append([InlineKeyboardButton(text=f"💰 Забрать {fmt_num(potential)} 💵", callback_data=f"jkc|{gid}")])
     return InlineKeyboardMarkup(inline_keyboard=kb)
+
+def joker_step_win(chat: int, uid: int, guessed: bool, level: int) -> bool:
+    bal = row(chat, uid)[0]
+    p_lvl, _, p_luck_lvl, _ = get_prestige_info(uid)
+    soft_cap = PRESTIGE_PRICE * (2 ** max(0, p_lvl))
+    progress = bal / soft_cap
+
+    # 1. Если игрок реально угадал ряд (шанс 33.3%)
+    if guessed:
+        if is_admin(uid):
+            return True
+        # На высоком уровне лесенки (от x8 и выше) или при крупном балансе включаем анти-фарм налог
+        if progress >= 0.70 or level >= 3:
+            if not lucky_roll(chat, uid, True):
+                return False
+        return True
+
+    # 2. Если игрок НЕ угадал — даём минимальный шанс спасения только от купленной удачи и престижа (без халявных 25%)
+    luck_bonus = get_luck_bonus_pct(get_luck(chat, uid)) / 100.0
+    shop_bonus = min(0.075, p_luck_lvl * 0.015)
+    save_chance = (luck_bonus * 0.4) + (shop_bonus * 0.5)
+
+    # Чем выше уровень лесенки или баланс, тем меньше шанс спасения
+    if level >= 3 or progress >= 0.70:
+        save_chance *= 0.3
+
+    return random.random() < save_chance
 
 @dp.message(F.text.regexp(r"(?i)^джокер\s+(\d+)$"))
 async def cmd_joker(m: Message):
@@ -2172,21 +2199,19 @@ async def cmd_joker(m: Message):
     async with get_user_lock(m.from_user.id):
         if not await check_bet(m, bet):
             return
-        joker_rows = {i for i in range(3) if random.random() < 0.5}
-        if not joker_rows:
-            joker_rows.add(random.randint(0, 2))
+        joker_row = random.randint(0, 2)
         gid = new_game(m.chat.id, m.from_user.id, "joker", bet,
-                       rows_open=set(), mult=1.0, joker_rows=joker_rows, locked=False)
+                       level=1, mult=1.0, joker_row=joker_row, locked=False)
         g = GAMES[gid]
         spend(m, bet)
 
     potential = calc_win(bet, 1.0)
     await m.answer(
-        f"🃏 <b>JOKER · НАЙДИ ДЖОКЕРА</b>\n"
+        f"🃏 <b>JOKER · УРОВЕНЬ 1 / {MAX_JOKER_LEVEL}</b>\n"
         f"<blockquote>"
         f"💵 Ставка: <b>{fmt_num(bet)} 💵</b>\n"
         f"📈 Множитель: <code>x1.00</code> · Приз: <b>{fmt_num(potential)} 💵</b>\n"
-        f"💡 Выбирай ряд — каждый верный шаг удваивает приз!"
+        f"💡 В 1 из 3 рядов спрятан Джокер — угадай его (<code>x2 → x4 → x8 → ... → x64</code>)!"
         f"</blockquote>",
         reply_markup=joker_kb(gid, g),
         parse_mode="HTML",
@@ -2203,18 +2228,20 @@ async def cb_joker(c: CallbackQuery):
         return await c.answer("Это не твоя игра ❌", show_alert=True)
     if g.get("locked"):
         return await c.answer("Подожди, ход обрабатывается ⏳")
-    if r in g["rows_open"]:
-        return await c.answer("Этот ряд уже открыт.")
 
     g["locked"] = True
     try:
-        if r not in g["joker_rows"] and lucky_roll(g["chat"], g["uid"], False):
-            g["joker_rows"].add(r)
+        guessed = (r == g["joker_row"])
+        won_step = joker_step_win(g["chat"], g["uid"], guessed, g["level"])
 
-        g["rows_open"].add(r)
-        g["mult"] *= 2.0
+        if won_step:
+            g["joker_row"] = r
+        elif guessed:
+            # Если сработал анти-фарм налог — перекладываем Джокера в другой ряд
+            other_rows = [i for i in range(3) if i != r]
+            g["joker_row"] = random.choice(other_rows)
 
-        if r not in g["joker_rows"]:
+        if not won_step:
             GAMES.pop(gid, None)
             lose(g)
             await c.answer("💀")
@@ -2231,12 +2258,12 @@ async def cb_joker(c: CallbackQuery):
 
             board_lines = []
             for idx_row in range(3):
-                mark = "🃏 Джокер" if idx_row in g["joker_rows"] else "💀 Череп"
+                mark = "🃏 Джокер" if idx_row == g["joker_row"] else "💀 Череп"
                 hit = " ⬅️" if idx_row == r else ""
                 board_lines.append(f"Ряд {idx_row + 1}: <b>{mark}</b>{hit}")
 
             return await c.message.edit_text(
-                f"💀 <b>JOKER · ПОПАЛСЯ ЧЕРЕП!</b>\n"
+                f"💀 <b>JOKER · ПОПАЛСЯ ЧЕРЕП (Уровень {g['level']})!</b>\n"
                 f"<blockquote>"
                 + "\n".join(board_lines)
                 + f"\n\n❌ Ставка <b>{fmt_num(g['bet'])} 💵</b> сгорела."
@@ -2244,18 +2271,38 @@ async def cb_joker(c: CallbackQuery):
                 parse_mode="HTML",
             )
 
+        # Игрок прошёл уровень: удваиваем множитель
+        g["mult"] *= 2.0
+
+        # Если пройден максимальный уровень (6-й, x64) — автоматически выплачиваем джекпот
+        if g["level"] >= MAX_JOKER_LEVEL:
+            GAMES.pop(gid, None)
+            amount = win(g, g["mult"])
+            await c.answer(f"🔥 МАКСИМУМ x{g['mult']:.0f}!", show_alert=True)
+            return await c.message.edit_text(
+                f"🏆 <b>JOKER · ПРОЙДЕНЫ ВСЕ {MAX_JOKER_LEVEL} УРОВНЕЙ!</b>\n"
+                f"<blockquote>"
+                f"📈 Максимальный множитель: <code>x{g['mult']:.2f}</code>\n"
+                f"💵 Забрал: <b>{win_text(g['chat'], g['uid'], amount)}</b>"
+                f"</blockquote>",
+                parse_mode="HTML",
+            )
+
+        g["level"] += 1
+        g["joker_row"] = random.randint(0, 2)
+
         potential = calc_win(g["bet"], g["mult"])
         await c.message.edit_text(
-            f"🃏 <b>JOKER · ДЖОКЕР НАЙДЕН!</b>\n"
+            f"🃏 <b>JOKER · УРОВЕНЬ {g['level']} / {MAX_JOKER_LEVEL} (ДЖОКЕР НАЙДЕН!)</b>\n"
             f"<blockquote>"
             f"💵 Ставка: <b>{fmt_num(g['bet'])} 💵</b>\n"
             f"📈 Множитель: <code>x{g['mult']:.2f}</code> · Приз: <b>{fmt_num(potential)} 💵</b>\n"
-            f"💡 Рискнёшь открыть ещё ряд или заберёшь выигрыш?"
+            f"🔄 Все 3 ряда обновились! Рискнёшь найти Джокера снова или заберёшь приз?"
             f"</blockquote>",
             reply_markup=joker_kb(gid, g),
             parse_mode="HTML",
         )
-        await c.answer()
+        await c.answer(f"✅ Уровень {g['level']}! Множитель x{g['mult']:.2f}")
     finally:
         if gid in GAMES:
             GAMES[gid]["locked"] = False
@@ -2270,8 +2317,8 @@ async def cb_joker_cash(c: CallbackQuery):
         return await c.answer("Это не твоя игра ❌", show_alert=True)
     if g.get("locked"):
         return await c.answer("Подожди, ход обрабатывается ⏳")
-    if not g["rows_open"]:
-        return await c.answer("Сначала открой хотя бы один ряд!", show_alert=True)
+    if g["level"] <= 1:
+        return await c.answer("Сначала пройди хотя бы 1 уровень!", show_alert=True)
 
     g = GAMES.pop(gid, None)
     if not g:
@@ -2281,6 +2328,7 @@ async def cb_joker_cash(c: CallbackQuery):
     await c.message.edit_text(
         f"💰 <b>JOKER · ВЫИГРЫШ ЗАБРАН!</b>\n"
         f"<blockquote>"
+        f"🏆 Пройдено уровней: <b>{g['level'] - 1}</b>\n"
         f"📈 Финальный множитель: <code>x{g['mult']:.2f}</code>\n"
         f"💵 Забрал: <b>{win_text(g['chat'], g['uid'], amount)}</b>"
         f"</blockquote>",
