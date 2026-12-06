@@ -2727,13 +2727,13 @@ async def cmd_roul(m: Message):
 # ------------------- КАЗИНО (АНИМИРОВАННЫЙ 🎰) -------------------
 def casino_mult(val: int, bal: int = 0) -> float:
     if val == 64:
-        return 3.0   # 7 7 7
+        return 5.0   # 7 7 7 -> x5
     if val in (1, 22, 43):
-        return 1.5   # три одинаковых (BAR, ягоды или лимоны)
+        return 2.0   # три одинаковых (BAR, ягоды или лимоны) -> x2
 
     v = val - 1
     c1, c2, c3 = v % 4, (v // 4) % 4, (v // 16) % 4
-    # Считаем 2 одинаковых, только если это НЕ семёрки (в Telegram 7 имеет индекс 3)
+    # Считаем 2 одинаковых, только если это НЕ семёрки (в Telegram 7 имеет индекс 3) -> x1.1
     if (c1 == c2 and c1 != 3) or (c2 == c3 and c2 != 3) or (c1 == c3 and c1 != 3):
         return 1.1
     return 0.0
@@ -2770,11 +2770,19 @@ async def cmd_casino(m: Message):
 CRASH_LOBBIES: dict[int, dict] = {}  # chat_id -> активный раунд в чате
 
 def gen_crash_point() -> float:
-    if random.random() < 0.09:
-        return 1.00
     r = random.random()
-    crash = 0.90 / (1.0 - r)
-    return round(min(100.0, max(1.01, crash)), 2)
+    if r < 0.03:
+        return 1.00                                      # 3% — мгновенный взрыв на x1.00
+    elif r < 0.45:
+        return round(random.uniform(1.01, 1.99), 2)      # 42% — от x1.01 до x1.99
+    elif r < 0.85:
+        return round(random.uniform(2.00, 9.99), 2)      # 40% — от x2.00 до x9.99
+    elif r < 0.95:
+        return round(random.uniform(10.00, 49.99), 2)    # 10% — от x10.00 до x49.99 (итого 15% до 10x+)
+    elif r < 0.98:
+        return round(random.uniform(50.00, 99.99), 2)    # 3% — от x50.00 до x99.99 (итого 5% до 50x+)
+    else:
+        return 100.00                                    # 2% — долетает до максимума x100.00
 
 def crash_lobby_kb(chat_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
