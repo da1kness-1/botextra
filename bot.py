@@ -386,7 +386,7 @@ def get_main_kb(uid: int, is_private: bool = True) -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=rows,
         resize_keyboard=True,
-        is_persistent=True,
+        is_persistent=False,
         selective=False,
     )
 
