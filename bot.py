@@ -550,39 +550,57 @@ def lucky_roll(chat, uid, base_win: bool) -> bool:
     diff = get_balance_difficulty(bal)
     p_lvl, _, p_luck_lvl, _ = get_prestige_info(uid)
 
-    # Текущий потолок игрока: 0 перерождений = 2 T, 1 = 4 T, 2 = 8 T...
+    # Текущий потолок игрока (цель перерождения): 0 ур. = 2 T, 1 ур. = 4 T, 2 ур. = 8 T...
     soft_cap = PRESTIGE_PRICE * (2 ** max(0, p_lvl))
-    shop_bonus = min(0.075, p_luck_lvl * 0.015)
+    progress = bal / soft_cap  # Процент пути к текущему перерождению (0.0 .. 1.0+)
+    shop_bonus = min(0.075, p_luck_lvl * 0.015)  # +1.5% за каждый уровень удачи перерождения
 
+    # 1. Если выпала победа
     if base_win:
-        if not is_admin(uid):
-            if bal >= soft_cap:
-                hard_tax = max(0.22, 0.28 - shop_bonus)
-                if random.random() < hard_tax:
-                    return False
-            elif p_lvl > 0 and bal >= PRESTIGE_PRICE:
-                soft_tax = max(0.06, 0.13 - shop_bonus)
-                if random.random() < soft_tax:
-                    return False
-            elif bal >= 50_000_000_000:
-                tax_chance = max(0.0, min(0.20, (1.0 - diff) * 0.22) - shop_bonus)
-                if random.random() < tax_chance:
-                    return False
+        if is_admin(uid):
+            return True
+
+        # До 70% пути к перерождению победу не режем
+        if progress < 0.70:
+            return True
+
+        # От 70% до 100%+ — работает текущая жёсткая логика (смягчается удачей перерождения)
+        if bal >= soft_cap:
+            hard_tax = max(0.22, 0.28 - shop_bonus)
+            if random.random() < hard_tax:
+                return False
+        elif p_lvl > 0 and bal >= PRESTIGE_PRICE:
+            soft_tax = max(0.06, 0.13 - shop_bonus)
+            if random.random() < soft_tax:
+                return False
+        else:
+            tax_chance = max(0.0, min(0.20, (1.0 - diff) * 0.22) - shop_bonus)
+            if random.random() < tax_chance:
+                return False
         return True
 
+    # 2. Если выпал проигрыш (проверяем «докрутку» в победу)
     luck = get_luck(chat, uid)
     bonus_pct = get_luck_bonus_pct(luck)
-    if bonus_pct <= 0.0:
-        return False
 
-    if bal >= soft_cap:
-        scale = 0.45
-    elif p_lvl > 0 and bal >= PRESTIGE_PRICE:
-        scale = 0.85
+    if progress < 0.50:
+        # 0% – 50% пути: удача выше среднего (+10% базово + купленная удача + удача перерождения)
+        extra_win_chance = 0.10 + (bonus_pct / 100.0) + shop_bonus
+    elif progress < 0.70:
+        # 50% – 70% пути: нормальная удача (купленная удача 1 к 1 + удача перерождения)
+        extra_win_chance = (bonus_pct / 100.0) + shop_bonus
     else:
-        scale = 1.0 if bal < 50_000_000_000 else max(0.5, diff + 0.3)
+        # 70% – 100%+ пути: как было раньше
+        if bonus_pct <= 0.0:
+            return False
+        if bal >= soft_cap:
+            scale = 0.45
+        elif p_lvl > 0 and bal >= PRESTIGE_PRICE:
+            scale = 0.85
+        else:
+            scale = max(0.5, diff + 0.3)
+        extra_win_chance = (bonus_pct / 100.0) * scale
 
-    extra_win_chance = (bonus_pct / 100.0) * scale
     return random.random() < extra_win_chance
 
 def win(g, mult):
@@ -2303,16 +2321,28 @@ def format_table(g, reveal_dealer: bool = False) -> str:
         f"</blockquote>"
     )
 
-def roll_21_outcome(bal: int = 0) -> str:
+def roll_21_outcome(bal: int = 0, p_lvl: int = 0, p_luck_lvl: int = 0) -> str:
+    soft_cap = PRESTIGE_PRICE * (2 ** max(0, p_lvl))
+    progress = bal / soft_cap
+    shop_bonus = min(0.075, p_luck_lvl * 0.015)
     r = random.random()
-    if bal < 10_000_000:
-        win_p, draw_p = 0.35, 0.45
-    elif bal < 500_000_000:
-        win_p, draw_p = 0.25, 0.35
-    elif bal < 500_000_000_000:
-        win_p, draw_p = 0.18, 0.25
+
+    if progress < 0.50:
+        # 0% – 50% пути: удача выше среднего (45% победа + бонус престижа, 15% ничья)
+        win_p = 0.45 + shop_bonus
+        draw_p = win_p + 0.15
+    elif progress < 0.70:
+        # 50% – 70% пути: нормальная удача (32% победа + бонус престижа, 10% ничья)
+        win_p = 0.32 + shop_bonus
+        draw_p = win_p + 0.10
     else:
-        win_p, draw_p = 0.12, 0.17
+        # 70% – 100%+ пути: как было раньше (+ бонус престижа)
+        if bal < 500_000_000_000:
+            win_p = 0.18 + shop_bonus
+            draw_p = win_p + 0.07
+        else:
+            win_p = 0.12 + shop_bonus
+            draw_p = win_p + 0.05
 
     if r < win_p:
         return "win"
@@ -2338,7 +2368,8 @@ async def cmd_cards(m: Message):
         return
     mode = "bj" if m.text.lower().startswith(("блэкджек", "бж")) else "21"
     bal = row(m.chat.id, m.from_user.id)[0]
-    outcome = roll_21_outcome(bal)
+    p_lvl, _, p_luck_lvl, _ = get_prestige_info(m.from_user.id)
+    outcome = roll_21_outcome(bal, p_lvl, p_luck_lvl)
     deck = new_deck()
     random.shuffle(deck)
 
