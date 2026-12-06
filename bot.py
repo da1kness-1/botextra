@@ -25,7 +25,7 @@ ADMIN_ID = int(os.environ.get("ADMIN_ID", 0))
 DAILY_TRANSFER_LIMIT = 10
 MAX_TRANSFER_AMOUNT = 50_000_000  # 50 млн за один перевод
 CHANNEL_ID = "@extracoinbott"
-CHANNEL_URL = "https://t.me"
+CHANNEL_URL = "https://t.me/extracoinbott"
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
@@ -500,7 +500,7 @@ MENU = (
     "🎲 <code>куб 1000 3</code> — угадай грань 1–6\n"
     "🎲 <code>куб 1000 больше 4</code> — больше/меньше\n"
     "🎡 <code>рул 1000 к</code> — рулетка (<code>к</code> / <code>ч</code> / <code>з</code>)\n"
-    "🎰 <code>казино 1000</code> — автоматы (до x10)\n"
+    "🎰 <code>казино 1000</code> — автоматы (до x3)\n"
     "🚀 <code>краш</code> — общий полёт для всех игроков (до x100)"
     "</blockquote>"
 )
