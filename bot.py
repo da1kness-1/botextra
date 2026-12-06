@@ -2158,9 +2158,11 @@ async def cb_mines_cash(c: CallbackQuery):
 MAX_JOKER_LEVEL = 6  # Максимум 6 шагов: x2 -> x4 -> x8 -> x16 -> x32 -> x64
 
 def joker_kb(gid, g):
-    kb = []
-    for r in range(3):
-        kb.append([InlineKeyboardButton(text=f"❓ Ряд {r + 1}", callback_data=f"jk|{gid}|{r}")])
+    row_btns = [
+        InlineKeyboardButton(text=f"❓ {r + 1}", callback_data=f"jk|{gid}|{r}")
+        for r in range(3)
+    ]
+    kb = [row_btns]
     if g["level"] > 1:
         potential = calc_win(g["bet"], g["mult"])
         kb.append([InlineKeyboardButton(text=f"💰 Забрать {fmt_num(potential)} 💵", callback_data=f"jkc|{gid}")])
@@ -2172,22 +2174,20 @@ def joker_step_win(chat: int, uid: int, guessed: bool, level: int) -> bool:
     soft_cap = PRESTIGE_PRICE * (2 ** max(0, p_lvl))
     progress = bal / soft_cap
 
-    # 1. Если игрок реально угадал ряд (шанс 33.3%)
+    # 1. Если игрок реально угадал карту (шанс 33.3%)
     if guessed:
         if is_admin(uid):
             return True
-        # На высоком уровне лесенки (от x8 и выше) или при крупном балансе включаем анти-фарм налог
         if progress >= 0.70 or level >= 3:
             if not lucky_roll(chat, uid, True):
                 return False
         return True
 
-    # 2. Если игрок НЕ угадал — даём минимальный шанс спасения только от купленной удачи и престижа (без халявных 25%)
+    # 2. Если игрок НЕ угадал — минимальный шанс спасения только от купленной удачи и престижа
     luck_bonus = get_luck_bonus_pct(get_luck(chat, uid)) / 100.0
     shop_bonus = min(0.075, p_luck_lvl * 0.015)
     save_chance = (luck_bonus * 0.4) + (shop_bonus * 0.5)
 
-    # Чем выше уровень лесенки или баланс, тем меньше шанс спасения
     if level >= 3 or progress >= 0.70:
         save_chance *= 0.3
 
@@ -2211,7 +2211,7 @@ async def cmd_joker(m: Message):
         f"<blockquote>"
         f"💵 Ставка: <b>{fmt_num(bet)} 💵</b>\n"
         f"📈 Множитель: <code>x1.00</code> · Приз: <b>{fmt_num(potential)} 💵</b>\n"
-        f"💡 В 1 из 3 рядов спрятан Джокер — угадай его (<code>x2 → x4 → x8 → ... → x64</code>)!"
+        f"💡 В 1 из 3 карт спрятан Джокер — угадай её (<code>x2 → x4 → x8 → ... → x64</code>)!"
         f"</blockquote>",
         reply_markup=joker_kb(gid, g),
         parse_mode="HTML",
@@ -2237,7 +2237,6 @@ async def cb_joker(c: CallbackQuery):
         if won_step:
             g["joker_row"] = r
         elif guessed:
-            # Если сработал анти-фарм налог — перекладываем Джокера в другой ряд
             other_rows = [i for i in range(3) if i != r]
             g["joker_row"] = random.choice(other_rows)
 
@@ -2256,25 +2255,23 @@ async def cb_joker(c: CallbackQuery):
             except Exception:
                 pass
 
-            board_lines = []
-            for idx_row in range(3):
-                mark = "🃏 Джокер" if idx_row == g["joker_row"] else "💀 Череп"
-                hit = " ⬅️" if idx_row == r else ""
-                board_lines.append(f"Ряд {idx_row + 1}: <b>{mark}</b>{hit}")
+            cards_line = []
+            for idx_col in range(3):
+                mark = "🃏" if idx_col == g["joker_row"] else "💀"
+                hit = "⬅️" if idx_col == r else ""
+                cards_line.append(f"[{idx_col + 1}: {mark}{hit}]")
 
             return await c.message.edit_text(
                 f"💀 <b>JOKER · ПОПАЛСЯ ЧЕРЕП (Уровень {g['level']})!</b>\n"
                 f"<blockquote>"
-                + "\n".join(board_lines)
-                + f"\n\n❌ Ставка <b>{fmt_num(g['bet'])} 💵</b> сгорела."
+                f"Расклад: <b>{'  '.join(cards_line)}</b>\n\n"
+                f"❌ Ставка <b>{fmt_num(g['bet'])} 💵</b> сгорела."
                 f"</blockquote>",
                 parse_mode="HTML",
             )
 
-        # Игрок прошёл уровень: удваиваем множитель
         g["mult"] *= 2.0
 
-        # Если пройден максимальный уровень (6-й, x64) — автоматически выплачиваем джекпот
         if g["level"] >= MAX_JOKER_LEVEL:
             GAMES.pop(gid, None)
             amount = win(g, g["mult"])
@@ -2297,7 +2294,7 @@ async def cb_joker(c: CallbackQuery):
             f"<blockquote>"
             f"💵 Ставка: <b>{fmt_num(g['bet'])} 💵</b>\n"
             f"📈 Множитель: <code>x{g['mult']:.2f}</code> · Приз: <b>{fmt_num(potential)} 💵</b>\n"
-            f"🔄 Все 3 ряда обновились! Рискнёшь найти Джокера снова или заберёшь приз?"
+            f"🔄 Карты перемешались! Рискнёшь найти Джокера снова или заберёшь приз?"
             f"</blockquote>",
             reply_markup=joker_kb(gid, g),
             parse_mode="HTML",
