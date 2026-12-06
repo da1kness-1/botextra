@@ -2363,9 +2363,6 @@ async def cb_crash_quick_join(c: CallbackQuery):
     if bet <= 0 or bal < bet:
         return await c.answer(f"Не хватает 💵! Твой баланс: {fmt_num(bal)}", show_alert=True)
 
-    if bet > MAX_TRANSFER_AMOUNT and not is_admin(uid):
-        return await c.answer(f"Максимальная ставка: {fmt_num(MAX_TRANSFER_AMOUNT)} 💵", show_alert=True)
-
     # Сначала резервируем место в лобби, потом списываем баланс (защита от двойного клика)
     lobby["players"][uid] = {
         "name": c.from_user.first_name or "Игрок",
