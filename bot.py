@@ -181,7 +181,7 @@ SUFFIXES = [
     (10**21, "Sx"), (10**18, "Qi"), (10**15, "Qa"), (10**12, "T"),
 ]
 
-# ------------------- база (Часть 2: Функции работы с БД) -------------------
+# ------------------- база (Часть 2: Функции работы с БД — Подблок 1) -------------------
 def format_title_html(title: str) -> str:
     if not title:
         return ""
@@ -292,6 +292,8 @@ def add_user_extra_limit(uid: int, add_lim: int):
 def get_limit_upgrade_price(extra_lim: int) -> int:
     level = max(0, int(extra_lim) // LIMIT_UPGRADE_STEP)
     return LIMIT_UPGRADE_PRICE * (2 ** level)
+
+# ------------------- база (Часть 2: Функции работы с БД — Подблок 2) -------------------
 def track_chat_user(chat, uid):
     if not chat or chat == GLOBAL_CHAT or not uid:
         return
@@ -418,9 +420,9 @@ def claim_bonus(chat, uid):
         return None
     luck = get_luck(GLOBAL_CHAT, uid)
     _, _, _, p_bonus_lvl = get_prestige_info(uid)
-    min_bonus = min(600_000, int(100_000 + (luck - 1.0) * 33_000))
+    min_bonus = min(30_000, int(5_000 + (luck - 1.0) * 2_777))
     extra_bonus = p_bonus_lvl * 2_000_000
-    amount = (random.randint(min_bonus // 1000, 1000) * 1000) + extra_bonus
+    amount = (random.randint(min_bonus // 1000, 50) * 1000) + extra_bonus
     db.execute("INSERT OR REPLACE INTO users VALUES(?,?,?,?)", (GLOBAL_CHAT, uid, str(bal + amount), today))
     return amount
 
