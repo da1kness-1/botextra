@@ -23,9 +23,9 @@ WEBHOOK_URL = os.environ.get("WEBHOOK_URL", "").rstrip("/")
 PORT = int(os.environ.get("PORT", 8080))
 ADMIN_ID = int(os.environ.get("ADMIN_ID", 0))
 DAILY_TRANSFER_LIMIT = 10
-MAX_TRANSFER_AMOUNT = 100_000_000_000_000  # 100 T (100 трлн) за один перевод
+MAX_TRANSFER_AMOUNT = 50_000_000  # 50 млн за один перевод
 CHANNEL_ID = "@extracoinbott"
-CHANNEL_URL = "https://t.me/extracoinbott"
+CHANNEL_URL = "https://t.me"
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
@@ -142,24 +142,24 @@ GLOBAL_CHAT = 0
 MAX_PLAYER_LUCK = 10.0
 LUCK_STEP = 0.2
 LUCK_BASE_PRICE = 50_000
-PRESTIGE_PRICE = 50 * (10**18)  # Стартовая цена 1-го перерождения: 50 Qi (далее x2)
+PRESTIGE_PRICE = 2 * (10**12)  # Стартовая цена 1-го перерождения: 2 T (далее x2)
 
 # Цветовая редкость:
 # 🟦 Базовый (синий) | 🟩 Редкий (зелёный) | 🟪 Эпический (фиолетовый) | 🟥 Мифический (красный) | 🟨 Золотой (жёлтый)
 
 # Звания (покупаются в магазине -> отображаются в Профиле)
 SHOP_RANKS = {
-    "vip": ("🟦 💎 VIP", 50_000_000_000_000),                         # Базовый · 50 T
-    "magnate": ("🟩 🎩 Магнат", 5_000_000_000_000_000),                # Редкий · 5 Qa
-    "sheikh": ("🟪 🕌 Шейх", 500_000_000_000_000_000),                 # Эпический · 500 Qa
-    "owner": ("🟥 👑 Владелец казино", 50_000_000_000_000_000_000),    # Мифический · 50 Qi
+    "vip": ("🟦 💎 VIP", 500_000),                         # Базовый · 500 тыс.
+    "magnate": ("🟩 🎩 Магнат", 15_000_000),               # Редкий · 15 млн
+    "sheikh": ("🟪 🕌 Шейх", 500_000_000),                 # Эпический · 500 млн
+    "owner": ("🟥 👑 Владелец казино", 1_000_000_000_000), # Мифический · 1 T
 }
 
-LIMIT_UPGRADE_STEP = 1                    # +1 перевод в день за улучшение
-LIMIT_UPGRADE_PRICE = 25_000_000_000_000  # Стартовая цена 25 T (дальше x2)
+LIMIT_UPGRADE_STEP = 1              # +1 перевод в день за улучшение
+LIMIT_UPGRADE_PRICE = 5_000_000     # Стартовая цена 5 млн (дальше x2)
 
-# Обычный кейс (10 T) -> Титулы (отображаются в Топе)
-CASE_STD_PRICE = 10_000_000_000_000
+# Обычный кейс (250 000) -> Титулы (отображаются в Топе)
+CASE_STD_PRICE = 250_000
 CASE_STD_TITLES = [
     ("🟦 🎲 Везунчик", 15),       # Базовый · 15%
     ("🟩 💰 Богач", 10),          # Редкий · 10%
@@ -167,8 +167,8 @@ CASE_STD_TITLES = [
     ("🟥 👑 Легенда клуба", 1),   # Мифический · 1%
 ]
 
-# Элитный кейс (1 Qi = 10^18) -> Титулы (отображаются в Топе)
-CASE_ELITE_PRICE = 10**18
+# Элитный кейс (50 000 000) -> Титулы (отображаются в Топе)
+CASE_ELITE_PRICE = 50_000_000
 CASE_ELITE_TITLES = [
     ("🟩 ⚡ Повелитель удачи", 15),      # Редкий · 15%
     ("🟪 🔱 Император", 10),            # Эпический · 10%
@@ -472,7 +472,7 @@ def admin_inline_kb() -> InlineKeyboardMarkup:
             InlineKeyboardButton(text="⚖️ Регулятор экономики", callback_data="adm|eco|0"),
         ],
         [
- InlineKeyboardButton(text="📝 Изменить правила", callback_data="adm|rules|0"),
+            InlineKeyboardButton(text="📝 Изменить правила", callback_data="adm|rules|0"),
         ],
         [
             InlineKeyboardButton(text="🗑 Обнулить баланс", callback_data="adm|zero|0"),
@@ -489,7 +489,7 @@ MENU = (
     "🍀 <code>удача</code> — прокачка шанса победы (до +4%)\n"
     "🛒 <code>магазин</code> — кейсы, звания, лимит и перерождение\n"
     "🎒 <code>инвентарь</code> — коллекция твоих титулов и званий\n"
-    "💸 <code>п [сумма]</code> — перевод игроку ответом (до 100 T, 10 раз/день)\n"
+    "💸 <code>п [сумма]</code> — перевод игроку ответом (до 50 000 000 💵, 10 раз/день)\n"
     "🏆 <code>топ</code> · 🌍 <code>топ мира</code> — рейтинги богачей"
     "</blockquote>\n\n"
     "🎮 <b>Мини-игры</b>\n"
@@ -532,17 +532,17 @@ def calc_win(bet: int, mult: float, luck: float = 1.0) -> int:
 def get_balance_difficulty(bal: int) -> float:
     if bal < 1_000_000:
         return 1.0
-    elif bal < 1_000_000_000:
+    elif bal < 50_000_000:
         return 0.85
-    elif bal < 10**12:               # До 1 T
+    elif bal < 500_000_000:
         return 0.70
-    elif bal < 10**15:               # До 1 Qa
+    elif bal < 50_000_000_000:      # До 50 млрд
         return 0.50
-    elif bal < 10**18:               # До 1 Qi
+    elif bal < 500_000_000_000:     # До 500 млрд
         return 0.35
-    elif bal < 50 * (10**18):        # От 1 Qi до 50 Qi
+    elif bal < 2 * (10**12):        # От 500 млрд до 2 T
         return 0.25
-    else:                            # От 50 Qi и выше
+    else:                           # От 2 T и выше
         return 0.15
 
 def lucky_roll(chat, uid, base_win: bool) -> bool:
@@ -550,25 +550,21 @@ def lucky_roll(chat, uid, base_win: bool) -> bool:
     diff = get_balance_difficulty(bal)
     p_lvl, _, p_luck_lvl, _ = get_prestige_info(uid)
 
-    # Текущий потолок игрока: 0 перерождений = 50 Qi, 1 = 100 Qi, 2 = 200 Qi, 3 = 400 Qi...
+    # Текущий потолок игрока: 0 перерождений = 2 T, 1 = 4 T, 2 = 8 T...
     soft_cap = PRESTIGE_PRICE * (2 ** max(0, p_lvl))
-    # Несгораемый бонус удачи из Магазина Престижа (+1.5% за уровень, макс. 5 ур.)
     shop_bonus = min(0.075, p_luck_lvl * 0.015)
 
     if base_win:
         if not is_admin(uid):
             if bal >= soft_cap:
-                # Достигнут потолок без нового перерождения -> жёсткий штраф
                 hard_tax = max(0.22, 0.28 - shop_bonus)
                 if random.random() < hard_tax:
                     return False
             elif p_lvl > 0 and bal >= PRESTIGE_PRICE:
-                # Игрок переродился и идёт к следующему потолку -> мягкий штраф
                 soft_tax = max(0.06, 0.13 - shop_bonus)
                 if random.random() < soft_tax:
                     return False
-            elif bal >= 10**12:
-                # Обычный налог от 1 T до 50 Qi
+            elif bal >= 50_000_000_000:
                 tax_chance = max(0.0, min(0.20, (1.0 - diff) * 0.22) - shop_bonus)
                 if random.random() < tax_chance:
                     return False
@@ -584,7 +580,7 @@ def lucky_roll(chat, uid, base_win: bool) -> bool:
     elif p_lvl > 0 and bal >= PRESTIGE_PRICE:
         scale = 0.85
     else:
-        scale = 1.0 if bal < 10**15 else max(0.5, diff + 0.3)
+        scale = 1.0 if bal < 50_000_000_000 else max(0.5, diff + 0.3)
 
     extra_win_chance = (bonus_pct / 100.0) * scale
     return random.random() < extra_win_chance
@@ -1458,13 +1454,13 @@ async def cb_shop_nav(c: CallbackQuery):
             f"• 🟩 💰 Богач (10%)\n"
             f"• 🟪 🔥 Фартовый (5%)\n"
             f"• 🟥 <code>👑 Легенда клуба</code> (1%)\n"
-            f"• 💵 От 2 T до 35 T 💵 (69%)\n\n"
+            f"• 💵 От 50 000 до 875 000 💵 (69%)\n\n"
             f"🌌 <b>Элитный кейс</b> — {fmt_num(CASE_ELITE_PRICE)} 💵\n"
             f"• 🟩 ⚡ Повелитель удачи (15%)\n"
             f"• 🟪 🔱 Император (10%)\n"
             f"• 🟥 <code>🌌 Миллиардер Галактики</code> (5%)\n"
             f"• 🟨 <code>🐉 Бог Казино</code> (1%)\n"
-            f"• 💵 От 200 Qa до 3.5 Qi 💵 (69%)"
+            f"• 💵 От 10 000 000 до 175 000 000 💵 (69%)"
             f"</blockquote>\n"
             f"💵 Баланс: <b>{fmt_num(bal)} 💵</b>"
         )
@@ -1798,9 +1794,9 @@ async def cb_shop_buy(c: CallbackQuery):
                 prize_text = f"🎉 НОВЫЙ ТИТУЛ ДЛЯ ТОПА:\n{format_title_html(won_title)} (добавлен в Инвентарь и надет!)"
         else:
             if is_elite:
-                win_coins = random.randint(2, 35) * (10**17)
+                win_coins = random.randint(2, 35) * 5_000_000   # От 10 млн до 175 млн
             else:
-                win_coins = random.randint(2, 35) * (10**12)
+                win_coins = random.randint(2, 35) * 25_000      # От 50 тыс. до 875 тыс.
             setbal(chat, uid, row(chat, uid)[0] + win_coins)
             prize_text = f"💵 <b>+{fmt_num(win_coins)} 💵</b>"
 
@@ -2309,11 +2305,11 @@ def format_table(g, reveal_dealer: bool = False) -> str:
 
 def roll_21_outcome(bal: int = 0) -> str:
     r = random.random()
-    if bal < 10**9:
+    if bal < 10_000_000:
         win_p, draw_p = 0.35, 0.45
-    elif bal < 10**13:
+    elif bal < 500_000_000:
         win_p, draw_p = 0.25, 0.35
-    elif bal < 10**16:
+    elif bal < 500_000_000_000:
         win_p, draw_p = 0.18, 0.25
     else:
         win_p, draw_p = 0.12, 0.17
@@ -2694,17 +2690,16 @@ async def cmd_roul(m: Message):
 
 # ------------------- КАЗИНО (АНИМИРОВАННЫЙ 🎰) -------------------
 def casino_mult(val: int, bal: int = 0) -> float:
-    is_rich = bal >= 10**15  # Порог 1 Qa (если нужно 1 Qi, замените на 10**18)
-
     if val == 64:
-        return 1.5 if is_rich else 10.0  # 7 7 7
+        return 3.0   # 7 7 7
     if val in (1, 22, 43):
-        return 1.2 if is_rich else 3.0   # три одинаковых (BAR, ягоды или лимоны)
-    if not is_rich:
-        v = val - 1
-        c1, c2, c3 = v % 4, (v // 4) % 4, (v // 16) % 4
-        if c1 == c2 or c2 == c3 or c1 == c3:
-            return 1.5   # любые 2 одинаковых символа (только при балансе < 1 Qa)
+        return 1.5   # три одинаковых (BAR, ягоды или лимоны)
+
+    v = val - 1
+    c1, c2, c3 = v % 4, (v // 4) % 4, (v // 16) % 4
+    # Считаем 2 одинаковых, только если это НЕ семёрки (в Telegram 7 имеет индекс 3)
+    if (c1 == c2 and c1 != 3) or (c2 == c3 and c2 != 3) or (c1 == c3 and c1 != 3):
+        return 1.1
     return 0.0
 
 @dp.message(F.text.regexp(r"(?i)^казино\s+(\d+)$"))
