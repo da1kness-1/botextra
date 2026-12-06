@@ -442,6 +442,18 @@ async def setup_bot_commands():
 
 # ------------------- общие (Часть 1: Клавиатуры, меню и игровые помощники) -------------------
 GAMES = {}
+USER_LOCKS: dict[int, asyncio.Lock] = {}
+
+def get_user_lock(uid: int) -> asyncio.Lock:
+    if uid not in USER_LOCKS:
+        USER_LOCKS[uid] = asyncio.Lock()
+    return USER_LOCKS[uid]
+
+def safe_parse_int(raw: str, max_len: int = 35) -> int | None:
+    digits = "".join(ch for ch in str(raw) if ch.isdigit())
+    if not digits or len(digits) > max_len:
+        return None
+    return int(digits)
 
 def get_main_kb(uid: int, is_private: bool = True) -> ReplyKeyboardMarkup:
     rows = [
@@ -614,7 +626,10 @@ def win_text(chat, uid, amount: int) -> str:
 def lose(g):
     track_chat_user(g["chat"], g["uid"])
 
-async def check_bet(m: Message, bet: int) -> bool:
+async def check_bet(m: Message, bet: int | None) -> bool:
+    if bet is None:
+        await m.answer("❌ Слишком большое или некорректное число.")
+        return False
     if bet <= 0:
         await m.answer("Ставка > 0.")
         return False
@@ -627,8 +642,12 @@ async def check_bet(m: Message, bet: int) -> bool:
         return False
     return True
 
-def spend(m: Message, bet: int):
-    setbal(m.chat.id, m.from_user.id, row(m.chat.id, m.from_user.id)[0] - bet)
+def spend(m: Message, bet: int) -> bool:
+    bal = row(m.chat.id, m.from_user.id)[0]
+    if bal < bet:
+        return False
+    setbal(m.chat.id, m.from_user.id, bal - bet)
+    return True
 
 # ------------------- общие (Часть 2: Меню, баланс, бонус, удача и переводы) -------------------
 @dp.message(Command("start", "help"))
@@ -730,22 +749,26 @@ async def cb_luck_upgrade(c: CallbackQuery):
     if c.from_user.id != uid:
         return await c.answer("Это не твоё меню ❌", show_alert=True)
 
-    chat = c.message.chat.id
-    cur_luck = get_luck(chat, uid)
-    next_luck, price = get_luck_upgrade_info(cur_luck)
-    if next_luck is None:
-        return await c.answer("У тебя уже максимальная удача!", show_alert=True)
+    async with get_user_lock(uid):
+        chat = c.message.chat.id
+        cur_luck = get_luck(chat, uid)
+        next_luck, price = get_luck_upgrade_info(cur_luck)
+        if next_luck is None:
+            return await c.answer("У тебя уже максимальная удача!", show_alert=True)
 
-    bal = row(chat, uid)[0]
-    if bal < price:
-        return await c.answer(f"Не хватает 💵! Нужно {fmt_num(price)}", show_alert=True)
+        bal = row(chat, uid)[0]
+        if bal < price:
+            return await c.answer(f"Не хватает 💵! Нужно {fmt_num(price)}", show_alert=True)
 
-    setbal(chat, uid, bal - price)
-    set_luck(chat, uid, next_luck)
-    await c.answer(f"🍀 Удача улучшена до {fmt_luck(next_luck)}!", show_alert=True)
+        setbal(chat, uid, bal - price)
+        set_luck(chat, uid, next_luck)
+        await c.answer(f"🍀 Удача улучшена до {fmt_luck(next_luck)}!", show_alert=True)
 
-    text, kb = render_luck_text(chat, uid)
-    await c.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+        text, kb = render_luck_text(chat, uid)
+        try:
+            await c.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+        except Exception:
+            pass
 
 @dp.message(F.text.regexp(r"(?i)^п\s*(\d+)$"))
 async def cmd_transfer(m: Message):
@@ -757,10 +780,9 @@ async def cmd_transfer(m: Message):
     if sender.id == target.id:
         return await m.reply("❌ Нельзя переводить самому себе.")
 
-    raw_num = "".join(ch for ch in m.text if ch.isdigit())
-    if len(raw_num) > 35:
+    amount = safe_parse_int(m.text, max_len=35)
+    if amount is None:
         return await m.reply("❌ Слишком большое число.")
-    amount = int(raw_num)
     if amount <= 0:
         return await m.reply("❌ Сумма перевода должна быть больше 0.")
 
@@ -770,26 +792,27 @@ async def cmd_transfer(m: Message):
             parse_mode="HTML",
         )
 
-    chat = m.chat.id
-    bal = row(chat, sender.id)[0]
-    if bal < amount:
-        return await m.reply(f"❌ Не хватает 💵. Твой баланс: <b>{fmt_num(bal)} 💵</b>", parse_mode="HTML")
+    async with get_user_lock(sender.id):
+        chat = m.chat.id
+        bal = row(chat, sender.id)[0]
+        if bal < amount:
+            return await m.reply(f"❌ Не хватает 💵. Твой баланс: <b>{fmt_num(bal)} 💵</b>", parse_mode="HTML")
 
-    _, _, extra_lim = get_shop_profile(sender.id)
-    _, sent, unlimited = get_transfer_info(chat, sender.id)
-    total_lim = DAILY_TRANSFER_LIMIT + extra_lim
+        _, _, extra_lim = get_shop_profile(sender.id)
+        _, sent, unlimited = get_transfer_info(chat, sender.id)
+        total_lim = DAILY_TRANSFER_LIMIT + extra_lim
 
-    if not unlimited and (sent + 1) > total_lim:
-        return await m.reply(
-            f"❌ Превышен дневной лимит переводов ({total_lim} в день)!\n"
-            f"Доступно сегодня: <b>0 переводов</b> (расширить можно в <code>магазин</code>).",
-            parse_mode="HTML",
-        )
+        if not unlimited and (sent + 1) > total_lim:
+            return await m.reply(
+                f"❌ Превышен дневной лимит переводов ({total_lim} в день)!\n"
+                f"Доступно сегодня: <b>0 переводов</b> (расширить можно в <code>магазин</code>).",
+                parse_mode="HTML",
+            )
 
-    setbal(chat, sender.id, bal - amount)
-    setbal(chat, target.id, row(chat, target.id)[0] + amount)
-    if not unlimited:
-        add_transfer_sent(chat, sender.id, 1)
+        setbal(chat, sender.id, bal - amount)
+        setbal(chat, target.id, row(chat, target.id)[0] + amount)
+        if not unlimited:
+            add_transfer_sent(chat, sender.id, 1)
 
     await m.reply(
         f"💸 <b>ПЕРЕВОД ВЫПОЛНЕН</b>\n"
@@ -1641,197 +1664,198 @@ async def cb_shop_buy(c: CallbackQuery):
     if c.from_user.id != uid:
         return await c.answer("Это не твоё меню ❌", show_alert=True)
 
-    chat = c.message.chat.id
-    bal = row(chat, uid)[0]
-    inv_t, inv_r = get_inventory(uid)
+    async with get_user_lock(uid):
+        chat = c.message.chat.id
+        bal = row(chat, uid)[0]
+        inv_t, inv_r = get_inventory(uid)
 
-    # Перерождение и покупки за очки престижа
-    if item == "rebirth":
-        if any(g["uid"] == uid for g in GAMES.values()) or any(uid in l["players"] for l in CRASH_LOBBIES.values()):
-            return await c.answer("❌ Сначала заверши все активные игры и дождись конца раунда в Краше!", show_alert=True)
+        # Перерождение и покупки за очки престижа
+        if item == "rebirth":
+            if any(g["uid"] == uid for g in GAMES.values()) or any(uid in l["players"] for l in CRASH_LOBBIES.values()):
+                return await c.answer("❌ Сначала заверши все активные игры и дождись конца раунда в Краше!", show_alert=True)
 
-        p_lvl, _, _, _ = get_prestige_info(uid)
-        cur_price = get_prestige_price(p_lvl)
-        if bal < cur_price:
-            return await c.answer(f"Для {p_lvl + 1}-го перерождения нужно {fmt_num(cur_price)} 💵!", show_alert=True)
-        setbal(chat, uid, 0)
-        set_luck(chat, uid, 1.0)
-        add_prestige(uid)
-        new_lvl, _, _, _ = get_prestige_info(uid)
-        await c.answer(
-            f"⭐ Поздравляем! Перерождение {new_lvl} уровня!\n"
-            f"Получено +1 ⭐ (Баланс, удача и лимит переводов сброшены, инвентарь сохранён)",
-            show_alert=True,
-        )
-        return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
+            p_lvl, _, _, _ = get_prestige_info(uid)
+            cur_price = get_prestige_price(p_lvl)
+            if bal < cur_price:
+                return await c.answer(f"Для {p_lvl + 1}-го перерождения нужно {fmt_num(cur_price)} 💵!", show_alert=True)
+            setbal(chat, uid, 0)
+            set_luck(chat, uid, 1.0)
+            add_prestige(uid)
+            new_lvl, _, _, _ = get_prestige_info(uid)
+            await c.answer(
+                f"⭐ Поздравляем! Перерождение {new_lvl} уровня!\n"
+                f"Получено +1 ⭐ (Баланс, удача и лимит переводов сброшены, инвентарь сохранён)",
+                show_alert=True,
+            )
+            return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
 
-    if item == "p_luck":
-        _, p_pts, p_luck, _ = get_prestige_info(uid)
-        if p_luck >= 5:
-            return await c.answer("Достигнут максимальный уровень (5/5)!", show_alert=True)
-        if p_pts < 1:
-            return await c.answer("Не хватает очков престижа (нужно 1 ⭐)!", show_alert=True)
-        spend_prestige_pts(uid, 1, add_luck=1)
-        await c.answer("🍀 Несгораемая удача перерождения улучшена (+1.5%)!", show_alert=True)
-        return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
+        if item == "p_luck":
+            _, p_pts, p_luck, _ = get_prestige_info(uid)
+            if p_luck >= 5:
+                return await c.answer("Достигнут максимальный уровень (5/5)!", show_alert=True)
+            if p_pts < 1:
+                return await c.answer("Не хватает очков престижа (нужно 1 ⭐)!", show_alert=True)
+            spend_prestige_pts(uid, 1, add_luck=1)
+            await c.answer("🍀 Несгораемая удача перерождения улучшена (+1.5%)!", show_alert=True)
+            return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
 
-    if item == "p_bonus":
-        _, p_pts, _, _ = get_prestige_info(uid)
-        if p_pts < 1:
-            return await c.answer("Не хватает очков престижа (нужно 1 ⭐)!", show_alert=True)
-        spend_prestige_pts(uid, 1, add_bonus=1)
-        await c.answer("🎁 Ежедневный бонус навсегда увеличен на +2 000 000 💵!", show_alert=True)
-        return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
+        if item == "p_bonus":
+            _, p_pts, _, _ = get_prestige_info(uid)
+            if p_pts < 1:
+                return await c.answer("Не хватает очков престижа (нужно 1 ⭐)!", show_alert=True)
+            spend_prestige_pts(uid, 1, add_bonus=1)
+            await c.answer("🎁 Ежедневный бонус навсегда увеличен на +2 000 000 💵!", show_alert=True)
+            return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
 
-    if item == "p_title":
-        if "🟨 🌟 Повелитель Вселенной" in inv_t:
-            return await c.answer("Этот титул уже есть в твоём инвентаре!", show_alert=True)
-        _, p_pts, _, _ = get_prestige_info(uid)
-        if p_pts < 2:
-            return await c.answer("Не хватает очков престижа (нужно 2 ⭐)!", show_alert=True)
-        spend_prestige_pts(uid, 2)
-        set_user_title(uid, "🟨 🌟 Повелитель Вселенной", save_to_wardrobe=True)
-        await c.answer("🌟 Эксклюзивный титул добавлен в инвентарь и установлен в Топе!", show_alert=True)
-        return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
+        if item == "p_title":
+            if "🟨 🌟 Повелитель Вселенной" in inv_t:
+                return await c.answer("Этот титул уже есть в твоём инвентаре!", show_alert=True)
+            _, p_pts, _, _ = get_prestige_info(uid)
+            if p_pts < 2:
+                return await c.answer("Не хватает очков престижа (нужно 2 ⭐)!", show_alert=True)
+            spend_prestige_pts(uid, 2)
+            set_user_title(uid, "🟨 🌟 Повелитель Вселенной", save_to_wardrobe=True)
+            await c.answer("🌟 Эксклюзивный титул добавлен в инвентарь и установлен в Топе!", show_alert=True)
+            return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
 
-    if item == "p_rank":
-        if "🟨 💠 Бессмертный" in inv_r:
-            return await c.answer("Это звание уже есть в твоём инвентаре!", show_alert=True)
-        _, p_pts, _, _ = get_prestige_info(uid)
-        if p_pts < 3:
-            return await c.answer("Не хватает очков престижа (нужно 3 ⭐)!", show_alert=True)
-        spend_prestige_pts(uid, 3)
-        set_user_rank(uid, "🟨 💠 Бессмертный", save_to_wardrobe=True)
-        await c.answer("💠 Эксклюзивное звание добавлено в инвентарь и установлено в Профиле!", show_alert=True)
-        return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
+        if item == "p_rank":
+            if "🟨 💠 Бессмертный" in inv_r:
+                return await c.answer("Это звание уже есть в твоём инвентаре!", show_alert=True)
+            _, p_pts, _, _ = get_prestige_info(uid)
+            if p_pts < 3:
+                return await c.answer("Не хватает очков престижа (нужно 3 ⭐)!", show_alert=True)
+            spend_prestige_pts(uid, 3)
+            set_user_rank(uid, "🟨 💠 Бессмертный", save_to_wardrobe=True)
+            await c.answer("💠 Эксклюзивное звание добавлено в инвентарь и установлено в Профиле!", show_alert=True)
+            return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
 
-    # Снятие / надевание титула (для Топа)
-    if item == "unequip_title":
-        cur_title, _, _ = get_shop_profile(uid)
-        if not cur_title:
-            return await c.answer("У тебя и так не установлен титул!", show_alert=True)
-        set_user_title(uid, "", save_to_wardrobe=False)
-        await c.answer("🗑 Титул снят! Надеть его обратно можно в Инвентаре.", show_alert=True)
-        return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
+        # Снятие / надевание титула (для Топа)
+        if item == "unequip_title":
+            cur_title, _, _ = get_shop_profile(uid)
+            if not cur_title:
+                return await c.answer("У тебя и так не установлен титул!", show_alert=True)
+            set_user_title(uid, "", save_to_wardrobe=False)
+            await c.answer("🗑 Титул снят! Надеть его обратно можно в Инвентаре.", show_alert=True)
+            return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
 
-    if item == "equip_title":
-        saved_title, _ = get_saved_cosmetics(uid)
-        if not saved_title:
-            return await c.answer("У тебя нет сохранённого титула!", show_alert=True)
-        set_user_title(uid, saved_title, save_to_wardrobe=True)
-        await c.answer(f"✅ Титул «{saved_title}» снова надет!", show_alert=True)
-        return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
+        if item == "equip_title":
+            saved_title, _ = get_saved_cosmetics(uid)
+            if not saved_title:
+                return await c.answer("У тебя нет сохранённого титула!", show_alert=True)
+            set_user_title(uid, saved_title, save_to_wardrobe=True)
+            await c.answer(f"✅ Титул «{saved_title}» снова надет!", show_alert=True)
+            return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
 
-    # Снятие / надевание звания (для Профиля)
-    if item == "unequip_rank":
-        _, cur_rank, _ = get_shop_profile(uid)
-        if not cur_rank:
-            return await c.answer("У тебя и так не установлено звание!", show_alert=True)
-        set_user_rank(uid, "", save_to_wardrobe=False)
-        await c.answer("🗑 Звание снятo! Надеть его обратно можно в Инвентаре.", show_alert=True)
-        return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
+        # Снятие / надевание звания (для Профиля)
+        if item == "unequip_rank":
+            _, cur_rank, _ = get_shop_profile(uid)
+            if not cur_rank:
+                return await c.answer("У тебя и так не установлено звание!", show_alert=True)
+            set_user_rank(uid, "", save_to_wardrobe=False)
+            await c.answer("🗑 Звание снято! Надеть его обратно можно в Инвентаре.", show_alert=True)
+            return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
 
-    if item == "equip_rank":
-        _, saved_rank = get_saved_cosmetics(uid)
-        if not saved_rank:
-            return await c.answer("У тебя нет сохранённого звания!", show_alert=True)
-        set_user_rank(uid, saved_rank, save_to_wardrobe=True)
-        await c.answer(f"✅ Звание «{saved_rank}» снова надето!", show_alert=True)
-        return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
+        if item == "equip_rank":
+            _, saved_rank = get_saved_cosmetics(uid)
+            if not saved_rank:
+                return await c.answer("У тебя нет сохранённого звания!", show_alert=True)
+            set_user_rank(uid, saved_rank, save_to_wardrobe=True)
+            await c.answer(f"✅ Звание «{saved_rank}» снова надето!", show_alert=True)
+            return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
 
-    # Покупка расширения лимита (цена ×2 после каждой покупки)
-    if item == "lim":
-        _, _, extra = get_shop_profile(uid)
-        price = get_limit_upgrade_price(extra)
-        if bal < price:
-            return await c.answer(f"Не хватает 💵! Нужно {fmt_num(price)}", show_alert=True)
-        setbal(chat, uid, bal - price)
-        add_user_extra_limit(uid, LIMIT_UPGRADE_STEP)
-        new_extra = extra + LIMIT_UPGRADE_STEP
-        next_price = get_limit_upgrade_price(new_extra)
-        level = max(0, int(new_extra) // LIMIT_UPGRADE_STEP)
+        # Покупка расширения лимита (цена ×2 после каждой покупки)
+        if item == "lim":
+            _, _, extra = get_shop_profile(uid)
+            price = get_limit_upgrade_price(extra)
+            if bal < price:
+                return await c.answer(f"Не хватает 💵! Нужно {fmt_num(price)}", show_alert=True)
+            setbal(chat, uid, bal - price)
+            add_user_extra_limit(uid, LIMIT_UPGRADE_STEP)
+            new_extra = extra + LIMIT_UPGRADE_STEP
+            next_price = get_limit_upgrade_price(new_extra)
+            level = max(0, int(new_extra) // LIMIT_UPGRADE_STEP)
 
-        kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text=f"➕ Расширить +{LIMIT_UPGRADE_STEP} перевод ({fmt_num(next_price)} 💵)", callback_data=f"shpb|lim|{uid}")],
-            [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"shp|main|{uid}")],
-        ])
-        text = (
-            f"💸 <b>МАГАЗИН · ЛИМИТ ПЕРЕВОДОВ</b>\n"
-            f"<blockquote>"
-            f"📊 Текущий лимит: <b>{DAILY_TRANSFER_LIMIT + new_extra} переводов / день</b>\n"
-            f"🔢 Куплено улучшений: <b>{level}</b>\n"
-            f"⬆️ Следующее улучшение: <b>+{LIMIT_UPGRADE_STEP} перевод</b> навсегда\n"
-            f"🏷 Цена улучшения: <b>{fmt_num(next_price)} 💵</b> <i>(цена ×2 после каждой покупки)</i>"
-            f"</blockquote>\n"
-            f"💵 Баланс: <b>{fmt_num(row(chat, uid)[0])} 💵</b>"
-        )
-        await c.answer(f"✅ Лимит увеличен на +{LIMIT_UPGRADE_STEP} перевод в день!", show_alert=True)
-        return await c.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+            kb = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text=f"➕ Расширить +{LIMIT_UPGRADE_STEP} перевод ({fmt_num(next_price)} 💵)", callback_data=f"shpb|lim|{uid}")],
+                [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"shp|main|{uid}")],
+            ])
+            text = (
+                f"💸 <b>МАГАЗИН · ЛИМИТ ПЕРЕВОДОВ</b>\n"
+                f"<blockquote>"
+                f"📊 Текущий лимит: <b>{DAILY_TRANSFER_LIMIT + new_extra} переводов / день</b>\n"
+                f"🔢 Куплено улучшений: <b>{level}</b>\n"
+                f"⬆️ Следующее улучшение: <b>+{LIMIT_UPGRADE_STEP} перевод</b> навсегда\n"
+                f"🏷 Цена улучшения: <b>{fmt_num(next_price)} 💵</b> <i>(цена ×2 после каждой покупки)</i>"
+                f"</blockquote>\n"
+                f"💵 Баланс: <b>{fmt_num(row(chat, uid)[0])} 💵</b>"
+            )
+            await c.answer(f"✅ Лимит увеличен на +{LIMIT_UPGRADE_STEP} перевод в день!", show_alert=True)
+            return await c.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
 
-    # Покупка звания (для Профиля)
-    if item.startswith("rank_"):
-        code = item.replace("rank_", "")
-        label, price = SHOP_RANKS[code]
-        if label in inv_r:
-            return await c.answer("Это звание уже куплено! Надень его в Инвентаре 🎒", show_alert=True)
-        if bal < price:
-            return await c.answer(f"Не хватает 💵! Нужно {fmt_num(price)}", show_alert=True)
-        setbal(chat, uid, bal - price)
-        set_user_rank(uid, label, save_to_wardrobe=True)
-        await c.answer(f"🎖 Звание «{label}» куплено, добавлено в Инвентарь и установлено в профиль!", show_alert=True)
-        return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
+        # Покупка звания (для Профиля)
+        if item.startswith("rank_"):
+            code = item.replace("rank_", "")
+            label, price = SHOP_RANKS[code]
+            if label in inv_r:
+                return await c.answer("Это звание уже куплено! Надень его в Инвентаре 🎒", show_alert=True)
+            if bal < price:
+                return await c.answer(f"Не хватает 💵! Нужно {fmt_num(price)}", show_alert=True)
+            setbal(chat, uid, bal - price)
+            set_user_rank(uid, label, save_to_wardrobe=True)
+            await c.answer(f"🎖 Звание «{label}» куплено, добавлено в Инвентарь и установлено в профиль!", show_alert=True)
+            return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
 
-    # Открытие обычного или элитного кейса -> Титул (для Топа)
-    if item in ("case_std", "case_elite"):
-        is_elite = item == "case_elite"
-        price = CASE_ELITE_PRICE if is_elite else CASE_STD_PRICE
-        titles_pool = CASE_ELITE_TITLES if is_elite else CASE_STD_TITLES
-        case_header = "🌌 ЭЛИТНОГО КЕЙСА" if is_elite else "📦 ОБЫЧНОГО КЕЙСА"
+        # Открытие обычного или элитного кейса -> Титул (для Топа)
+        if item in ("case_std", "case_elite"):
+            is_elite = item == "case_elite"
+            price = CASE_ELITE_PRICE if is_elite else CASE_STD_PRICE
+            titles_pool = CASE_ELITE_TITLES if is_elite else CASE_STD_TITLES
+            case_header = "🌌 ЭЛИТНОГО КЕЙСА" if is_elite else "📦 ОБЫЧНОГО КЕЙСА"
 
-        if bal < price:
-            return await c.answer(f"Не хватает 💵! Нужно {fmt_num(price)}", show_alert=True)
+            if bal < price:
+                return await c.answer(f"Не хватает 💵! Нужно {fmt_num(price)}", show_alert=True)
 
-        setbal(chat, uid, bal - price)
-        roll = random.randint(1, 100)
+            setbal(chat, uid, bal - price)
+            roll = random.randint(1, 100)
 
-        won_title = None
-        acc = 0
-        for t_label, chance in titles_pool:
-            acc += chance
-            if roll <= acc:
-                won_title = t_label
-                break
+            won_title = None
+            acc = 0
+            for t_label, chance in titles_pool:
+                acc += chance
+                if roll <= acc:
+                    won_title = t_label
+                    break
 
-        if won_title:
-            if won_title in inv_t:
-                comp = price // 2
-                setbal(chat, uid, row(chat, uid)[0] + comp)
-                prize_text = f"♻️ Титул {format_title_html(won_title)} уже есть в инвентаре!\nКомпенсация: <b>+{fmt_num(comp)} 💵</b>"
+            if won_title:
+                if won_title in inv_t:
+                    comp = price // 2
+                    setbal(chat, uid, row(chat, uid)[0] + comp)
+                    prize_text = f"♻️ Титул {format_title_html(won_title)} уже есть в инвентаре!\nКомпенсация: <b>+{fmt_num(comp)} 💵</b>"
+                else:
+                    set_user_title(uid, won_title, save_to_wardrobe=True)
+                    prize_text = f"🎉 НОВЫЙ ТИТУЛ ДЛЯ ТОПА:\n{format_title_html(won_title)} (добавлен в Инвентарь и надет!)"
             else:
-                set_user_title(uid, won_title, save_to_wardrobe=True)
-                prize_text = f"🎉 НОВЫЙ ТИТУЛ ДЛЯ ТОПА:\n{format_title_html(won_title)} (добавлен в Инвентарь и надет!)"
-        else:
-            if is_elite:
-                win_coins = random.randint(2, 35) * 5_000_000   # От 10 млн до 175 млн
-            else:
-                win_coins = random.randint(2, 35) * 25_000      # От 50 тыс. до 875 тыс.
-            setbal(chat, uid, row(chat, uid)[0] + win_coins)
-            prize_text = f"💵 <b>+{fmt_num(win_coins)} 💵</b>"
+                if is_elite:
+                    win_coins = random.randint(2, 35) * 5_000_000   # От 10 млн до 175 млн
+                else:
+                    win_coins = random.randint(2, 35) * 25_000      # От 50 тыс. до 875 тыс.
+                setbal(chat, uid, row(chat, uid)[0] + win_coins)
+                prize_text = f"💵 <b>+{fmt_num(win_coins)} 💵</b>"
 
-        kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🔄 Открыть ещё раз", callback_data=f"shpb|{item}|{uid}")],
-            [InlineKeyboardButton(text="⬅️ В магазин", callback_data=f"shp|main|{uid}")],
-        ])
-        await c.answer("📦 Кейс открыт!")
-        return await c.message.edit_text(
-            f"🎉 <b>РЕЗУЛЬТАТ ОТКРЫТИЯ {case_header}</b>\n"
-            f"<blockquote>"
-            f"{prize_text}\n\n"
-            f"💵 Новый баланс: <b>{fmt_num(row(chat, uid)[0])} 💵</b>"
-            f"</blockquote>",
-            reply_markup=kb,
-            parse_mode="HTML",
-        )
+            kb = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="🔄 Открыть ещё раз", callback_data=f"shpb|{item}|{uid}")],
+                [InlineKeyboardButton(text="⬅️ В магазин", callback_data=f"shp|main|{uid}")],
+            ])
+            await c.answer("📦 Кейс открыт!")
+            return await c.message.edit_text(
+                f"🎉 <b>РЕЗУЛЬТАТ ОТКРЫТИЯ {case_header}</b>\n"
+                f"<blockquote>"
+                f"{prize_text}\n\n"
+                f"💵 Новый баланс: <b>{fmt_num(row(chat, uid)[0])} 💵</b>"
+                f"</blockquote>",
+                reply_markup=kb,
+                parse_mode="HTML",
+            )
 
 # ------------------- ИНВЕНТАРЬ -------------------
 def inv_main_kb(uid: int) -> InlineKeyboardMarkup:
@@ -2000,19 +2024,21 @@ def render_mines(g: dict) -> str:
 @dp.message(F.text.regexp(r"(?i)^мины\s+(\d+)(?:\s+(\d+))?$"))
 async def cmd_mines(m: Message):
     parts = m.text.split()
-    bet = int(parts[1])
-    mines = int(parts[2]) if len(parts) > 2 else 3
-    if not await check_bet(m, bet):
-        return
-    if not 1 <= mines <= 20:
+    bet = safe_parse_int(parts[1])
+    mines = safe_parse_int(parts[2], max_len=4) if len(parts) > 2 else 3
+    if mines is None or not 1 <= mines <= 20:
         return await m.answer("❌ Количество мин должно быть от <b>1</b> до <b>20</b> (например: <code>мины 1000 5</code>).", parse_mode="HTML")
 
-    board = [-1] * mines + [0] * (25 - mines)
-    random.shuffle(board)
-    gid = new_game(m.chat.id, m.from_user.id, "mines", bet,
-                   board=board, opened=set(), mult=1.0, mines=mines, locked=False)
-    g = GAMES[gid]
-    spend(m, bet)
+    async with get_user_lock(m.from_user.id):
+        if not await check_bet(m, bet):
+            return
+        board = [-1] * mines + [0] * (25 - mines)
+        random.shuffle(board)
+        gid = new_game(m.chat.id, m.from_user.id, "mines", bet,
+                       board=board, opened=set(), mult=1.0, mines=mines, locked=False)
+        g = GAMES[gid]
+        spend(m, bet)
+
     await m.answer(render_mines(g), reply_markup=mines_kb(gid, g), parse_mode="HTML")
 
 @dp.callback_query(F.data.startswith("mn|"))
@@ -2142,21 +2168,18 @@ def joker_kb(gid, g):
 
 @dp.message(F.text.regexp(r"(?i)^джокер\s+(\d+)$"))
 async def cmd_joker(m: Message):
-    bet = int(m.text.split()[1])
-    if not await check_bet(m, bet):
-        return
-    joker_rows = {random.randint(0, 2)}
-    rows = []
-    for i in range(3):
-        r = ["💀"] * 5
-        if i in joker_rows:
-            r[random.randint(0, 4)] = "🃏"
-        random.shuffle(r)
-        rows.append(r)
-    gid = new_game(m.chat.id, m.from_user.id, "joker", bet,
-                   rows=rows, rows_open=set(), mult=1.0, joker_rows=joker_rows, locked=False)
-    g = GAMES[gid]
-    spend(m, bet)
+    bet = safe_parse_int(m.text.split()[1])
+    async with get_user_lock(m.from_user.id):
+        if not await check_bet(m, bet):
+            return
+        joker_rows = {i for i in range(3) if random.random() < 0.5}
+        if not joker_rows:
+            joker_rows.add(random.randint(0, 2))
+        gid = new_game(m.chat.id, m.from_user.id, "joker", bet,
+                       rows_open=set(), mult=1.0, joker_rows=joker_rows, locked=False)
+        g = GAMES[gid]
+        spend(m, bet)
+
     potential = calc_win(bet, 1.0)
     await m.answer(
         f"🃏 <b>JOKER · НАЙДИ ДЖОКЕРА</b>\n"
@@ -2250,7 +2273,6 @@ async def cb_joker_cash(c: CallbackQuery):
     if not g["rows_open"]:
         return await c.answer("Сначала открой хотя бы один ряд!", show_alert=True)
 
-    # Удаляем игру ДО начисления денег — защита от двойного клика
     g = GAMES.pop(gid, None)
     if not g:
         return await c.answer("Выигрыш уже забран!", show_alert=True)
@@ -2329,15 +2351,12 @@ def roll_21_outcome(bal: int = 0, p_lvl: int = 0, p_luck_lvl: int = 0, luck_mult
     r = random.random()
 
     if progress < 0.50:
-        # 0% – 50% пути: повышенный шанс победы (55% + удача)
         win_p = 0.55 + shop_bonus + luck_bonus
         draw_p = win_p + 0.15
     elif progress < 0.70:
-        # 50% – 70% пути: хороший шанс победы (42% + удача)
         win_p = 0.42 + shop_bonus + luck_bonus
         draw_p = win_p + 0.13
     else:
-        # 70% – 100%+ пути: сбалансированный шанс (28–34% + удача)
         if bal < 500_000_000_000:
             win_p = 0.34 + shop_bonus + (luck_bonus * 0.6)
             draw_p = win_p + 0.10
@@ -2353,11 +2372,11 @@ def roll_21_outcome(bal: int = 0, p_lvl: int = 0, p_luck_lvl: int = 0, luck_mult
 
 def draw_smart_card(deck: list[str], hand: list[str], want_safe: bool) -> str:
     if not deck:
-        return None
+        deck.extend(new_deck())
+        random.shuffle(deck)
     if want_safe:
         safe = [c for c in deck if total(hand + [c]) <= 21]
         if safe:
-            # С вероятностью 45% подбираем карту на 20 или 21 очко, чтобы они выпадали чаще
             strong = [c for c in safe if total(hand + [c]) in (20, 21)]
             if strong and random.random() < 0.45:
                 chosen = random.choice(strong)
@@ -2369,33 +2388,33 @@ def draw_smart_card(deck: list[str], hand: list[str], want_safe: bool) -> str:
 
 @dp.message(F.text.regexp(r"(?i)^(21|блэкджек|бж)\s+(\d+)$"))
 async def cmd_cards(m: Message):
-    bet = int(m.text.split()[1])
-    if not await check_bet(m, bet):
-        return
-    mode = "bj" if m.text.lower().startswith(("блэкджек", "бж")) else "21"
-    bal = row(m.chat.id, m.from_user.id)[0]
-    luck_mult = get_luck(m.chat.id, m.from_user.id)
-    p_lvl, _, p_luck_lvl, _ = get_prestige_info(m.from_user.id)
-    outcome = roll_21_outcome(bal, p_lvl, p_luck_lvl, luck_mult)
-    deck = new_deck()
-    random.shuffle(deck)
-
-    player = [deck.pop(), deck.pop()]
-    # Если выпал чистый Блэкджек (21 с раздачи) — оставляем его игроку при win или с шансом 40%
-    if total(player) == 21 and outcome == "lose" and random.random() < 0.60:
-        deck.append(player.pop())
+    bet = safe_parse_int(m.text.split()[1])
+    async with get_user_lock(m.from_user.id):
+        if not await check_bet(m, bet):
+            return
+        mode = "bj" if m.text.lower().startswith(("блэкджек", "бж")) else "21"
+        bal = row(m.chat.id, m.from_user.id)[0]
+        luck_mult = get_luck(m.chat.id, m.from_user.id)
+        p_lvl, _, p_luck_lvl, _ = get_prestige_info(m.from_user.id)
+        outcome = roll_21_outcome(bal, p_lvl, p_luck_lvl, luck_mult)
+        deck = new_deck()
         random.shuffle(deck)
-        non_ten = [c for c in deck if card_value(c) < 10]
-        if non_ten:
-            c = random.choice(non_ten)
-            deck.remove(c)
-            player.append(c)
 
-    dealer = [deck.pop()]
-    gid = new_game(m.chat.id, m.from_user.id, "cards", bet,
-                   deck=deck, player=player, dealer=dealer, mode=mode, outcome=outcome, locked=False)
-    g = GAMES[gid]
-    spend(m, bet)
+        player = [deck.pop(), deck.pop()]
+        if total(player) == 21 and outcome == "lose" and random.random() < 0.60:
+            deck.append(player.pop())
+            random.shuffle(deck)
+            non_ten = [c for c in deck if card_value(c) < 10]
+            if non_ten:
+                c = random.choice(non_ten)
+                deck.remove(c)
+                player.append(c)
+
+        dealer = [deck.pop()]
+        gid = new_game(m.chat.id, m.from_user.id, "cards", bet,
+                       deck=deck, player=player, dealer=dealer, mode=mode, outcome=outcome, locked=False)
+        g = GAMES[gid]
+        spend(m, bet)
 
     if total(player) == 21:
         amount = win(g, 5.0)
@@ -2418,8 +2437,6 @@ async def cb_hit(c: CallbackQuery):
         return await c.answer("Это не твоя игра ❌", show_alert=True)
     if g.get("locked"):
         return await c.answer("Подожди, ход обрабатывается ⏳")
-    if not g["deck"]:
-        return await c.answer("Колода кончилась.")
 
     g["locked"] = True
     try:
@@ -2540,13 +2557,16 @@ async def cb_stand(c: CallbackQuery):
 @dp.message(F.text.regexp(r"(?i)^куб\s+(\d+)\s+(\d+)$"))
 async def cmd_cube(m: Message):
     parts = m.text.split()
-    bet, n = int(parts[1]), int(parts[2])
-    if not await check_bet(m, bet):
-        return
-    if not 1 <= n <= 6:
+    bet = safe_parse_int(parts[1])
+    n = safe_parse_int(parts[2], max_len=4)
+    if n is None or not 1 <= n <= 6:
         return await m.answer("Число от 1 до 6.")
 
-    spend(m, bet)
+    async with get_user_lock(m.from_user.id):
+        if not await check_bet(m, bet):
+            return
+        spend(m, bet)
+
     dice_msg = await m.answer_dice(emoji="🎲")
     dice = dice_msg.dice.value  # от 1 до 6
     await asyncio.sleep(2.5)
@@ -2568,20 +2588,24 @@ async def cmd_cube(m: Message):
             await cross_msg.delete()
         except Exception:
             pass
-        await status_msg.edit_text(f"🎲 Выпало {dice}. Не угадал!\n❌ Ставка {bet} 💵 сгорела.")
+        await status_msg.edit_text(f"🎲 Выпало {dice}. Не угадал!\n❌ Ставка {fmt_num(bet)} 💵 сгорела.")
 
 @dp.message(F.text.regexp(r"(?i)^куб\s+(\d+)\s+(больше|меньше)\s+(\d+)$"))
 async def cmd_cube_big(m: Message):
     parts = m.text.split()
-    bet, side, n = int(parts[1]), parts[2].lower(), int(parts[3])
-    if not await check_bet(m, bet):
-        return
-    if not 1 <= n <= 6:
+    bet = safe_parse_int(parts[1])
+    side = parts[2].lower()
+    n = safe_parse_int(parts[3], max_len=4)
+    if n is None or not 1 <= n <= 6:
         return await m.answer("Число от 1 до 6.")
     if (side == "больше" and n >= 6) or (side == "меньше" and n <= 1):
         return await m.answer("Невозможный диапазон.")
 
-    spend(m, bet)
+    async with get_user_lock(m.from_user.id):
+        if not await check_bet(m, bet):
+            return
+        spend(m, bet)
+
     dice_msg = await m.answer_dice(emoji="🎲")
     dice = dice_msg.dice.value
     await asyncio.sleep(2.5)
@@ -2609,7 +2633,7 @@ async def cmd_cube_big(m: Message):
             await cross_msg.delete()
         except Exception:
             pass
-        await status_msg.edit_text(f"🎲 Выпало {dice}. Не угадал!\n❌ Ставка {bet} 💵 сгорела.")
+        await status_msg.edit_text(f"🎲 Выпало {dice}. Не угадал!\n❌ Ставка {fmt_num(bet)} 💵 сгорела.")
 
 # ---------------- РУЛЕТКА ----------------
 @dp.message(F.text.lower() == "лог")
@@ -2634,10 +2658,8 @@ async def cmd_roul_log(m: Message):
 @dp.message(F.text.regexp(r"(?i)^рул\s+(\d+)\s+(\S+)$"))
 async def cmd_roul(m: Message):
     parts = m.text.split()
-    bet = int(parts[1])
+    bet = safe_parse_int(parts[1])
     target = parts[2].lower()
-    if not await check_bet(m, bet):
-        return
 
     if target in ("к", "кр", "крас"):
         bet_type = "red"
@@ -2652,9 +2674,8 @@ async def cmd_roul(m: Message):
         bet_label = "🟢 Зелёное (0)"
         mult = 36.0
     else:
-        try:
-            num = int(target)
-        except ValueError:
+        num = safe_parse_int(target, max_len=4) if target.isdigit() else None
+        if num is None:
             return await m.answer(
                 "Ставь: <code>к</code>, <code>ч</code>, <code>з</code> или число <code>0–36</code>.",
                 parse_mode="HTML",
@@ -2665,7 +2686,10 @@ async def cmd_roul(m: Message):
         bet_label = f"🎯 Число {num}"
         mult = 36.0
 
-    spend(m, bet)
+    async with get_user_lock(m.from_user.id):
+        if not await check_bet(m, bet):
+            return
+        spend(m, bet)
 
     landed = random.randint(0, 36)
     if bet_type == "red":
@@ -2742,12 +2766,13 @@ def casino_mult(val: int, bal: int = 0) -> float:
 
 @dp.message(F.text.regexp(r"(?i)^казино\s+(\d+)$"))
 async def cmd_casino(m: Message):
-    bet = int(m.text.split()[1])
-    if not await check_bet(m, bet):
-        return
+    bet = safe_parse_int(m.text.split()[1])
+    async with get_user_lock(m.from_user.id):
+        if not await check_bet(m, bet):
+            return
+        bal_before = row(m.chat.id, m.from_user.id)[0]
+        spend(m, bet)
 
-    bal_before = row(m.chat.id, m.from_user.id)[0]
-    spend(m, bet)
     msg = await m.answer_dice(emoji="🎰")
     val = msg.dice.value  # от 1 до 64
     mult = casino_mult(val, bal_before)
@@ -2847,33 +2872,33 @@ def render_crash_end(lobby: dict, crash_at: float, max_reached: bool = False) ->
 async def cmd_crash_join(m: Message):
     try:
         chat_id = m.chat.id
-        lobby = CRASH_LOBBIES.get(chat_id)
-        if not lobby:
-            return await m.reply("❌ Сейчас нет активного набора в Краш. Напиши <code>краш</code>, чтобы запустить!", parse_mode="HTML")
-        if lobby["state"] != "waiting":
-            return await m.reply("🚀 Ракета уже летит! Дождись следующего раунда.")
-
         uid = m.from_user.id
-        if uid in lobby["players"]:
-            return await m.reply("⚠️ Ты уже в игре! Жди взлёта ракеты.")
-
         parts = m.text.strip().split(maxsplit=1)
         if len(parts) < 2:
             return
-        raw_bet = "".join(ch for ch in parts[1] if ch.isdigit())
-        if not raw_bet:
-            return
-        bet = int(raw_bet)
-        if not await check_bet(m, bet):
-            return
+        bet = safe_parse_int(parts[1])
+        if bet is None:
+            return await m.reply("❌ Слишком большое или некорректное число.")
 
-        spend(m, bet)
-        lobby["players"][uid] = {
-            "name": m.from_user.first_name or "Игрок",
-            "bet": bet,
-            "cashed_mult": None,
-            "won_amount": 0,
-        }
+        async with get_user_lock(uid):
+            lobby = CRASH_LOBBIES.get(chat_id)
+            if not lobby:
+                return await m.reply("❌ Сейчас нет активного набора в Краш. Напиши <code>краш</code>, чтобы запустить!", parse_mode="HTML")
+            if lobby["state"] != "waiting":
+                return await m.reply("🚀 Ракета уже летит! Дождись следующего раунда.")
+            if uid in lobby["players"]:
+                return await m.reply("⚠️ Ты уже в игре! Жди взлёта ракеты.")
+            if not await check_bet(m, bet):
+                return
+
+            spend(m, bet)
+            lobby["players"][uid] = {
+                "name": m.from_user.first_name or "Игрок",
+                "bet": bet,
+                "cashed_mult": None,
+                "won_amount": 0,
+            }
+
         await m.reply(f"✅ Ставка <b>{fmt_num(bet)} 💵</b> принята в Краш!", parse_mode="HTML")
 
         if lobby.get("msg"):
@@ -2940,7 +2965,7 @@ async def _run_crash_round(chat_id: int, lobby: dict):
 
     cur = 1.00
     while cur < 100.00:
-        await asyncio.sleep(1.8)
+        await asyncio.sleep(2.6)
         if CRASH_LOBBIES.get(chat_id) is not lobby or lobby["state"] != "flying":
             return
 
@@ -2951,11 +2976,11 @@ async def _run_crash_round(chat_id: int, lobby: dict):
             return
 
         if cur < 5.00:
-            step = 0.25
+            step = 0.35
         elif cur < 20.00:
-            step = 1.25
+            step = 1.75
         else:
-            step = 5.00
+            step = 7.50
 
         nxt = round(min(100.00, cur + step), 2)
 
@@ -3017,27 +3042,28 @@ async def cmd_crash_multi(m: Message):
 async def cb_crash_quick_join(c: CallbackQuery):
     _, chat_str, amt_str = c.data.split("|")
     chat_id = int(chat_str)
-    lobby = CRASH_LOBBIES.get(chat_id)
-    if not lobby or lobby["state"] != "waiting":
-        return await c.answer("Набор в этот раунд уже закрыт ⏳", show_alert=True)
-
     uid = c.from_user.id
-    if uid in lobby["players"]:
-        return await c.answer("Ты уже в игре! Жди взлёта 🚀", show_alert=True)
 
-    bal = row(chat_id, uid)[0]
-    bet = bal if amt_str == "all" else int(amt_str)
-    if bet <= 0 or bal < bet:
-        return await c.answer(f"Не хватает 💵! Твой баланс: {fmt_num(bal)}", show_alert=True)
+    async with get_user_lock(uid):
+        lobby = CRASH_LOBBIES.get(chat_id)
+        if not lobby or lobby["state"] != "waiting":
+            return await c.answer("Набор в этот раунд уже закрыт ⏳", show_alert=True)
 
-    # Сначала резервируем место в лобби, потом списываем баланс (защита от двойного клика)
-    lobby["players"][uid] = {
-        "name": c.from_user.first_name or "Игрок",
-        "bet": bet,
-        "cashed_mult": None,
-        "won_amount": 0,
-    }
-    setbal(chat_id, uid, bal - bet)
+        if uid in lobby["players"]:
+            return await c.answer("Ты уже в игре! Жди взлёта 🚀", show_alert=True)
+
+        bal = row(chat_id, uid)[0]
+        bet = bal if amt_str == "all" else int(amt_str)
+        if bet <= 0 or bal < bet:
+            return await c.answer(f"Не хватает 💵! Твой баланс: {fmt_num(bal)}", show_alert=True)
+
+        lobby["players"][uid] = {
+            "name": c.from_user.first_name or "Игрок",
+            "bet": bet,
+            "cashed_mult": None,
+            "won_amount": 0,
+        }
+        setbal(chat_id, uid, bal - bet)
 
     await c.answer(f"✅ Ставка {fmt_num(bet)} 💵 принята!")
     try:
@@ -3052,23 +3078,26 @@ async def cb_crash_quick_join(c: CallbackQuery):
 @dp.callback_query(F.data.startswith("mcrc|"))
 async def cb_crash_multi_cash(c: CallbackQuery):
     chat_id = int(c.data.split("|")[1])
-    lobby = CRASH_LOBBIES.get(chat_id)
-    if not lobby or lobby["state"] != "flying":
-        return await c.answer("Раунд уже завершён 💥", show_alert=True)
-
     uid = c.from_user.id
-    p = lobby["players"].get(uid)
-    if not p:
-        return await c.answer("Ты не участвуешь в этом раунде ❌", show_alert=True)
-    if p["cashed_mult"] is not None:
-        return await c.answer(f"Ты уже забрал выигрыш на x{p['cashed_mult']:.2f}!", show_alert=True)
 
-    mult = lobby["cur_mult"]
-    amount = int(Decimal(p["bet"]) * Decimal(str(mult)))
-    p["cashed_mult"] = mult
-    p["won_amount"] = amount
+    async with get_user_lock(uid):
+        lobby = CRASH_LOBBIES.get(chat_id)
+        if not lobby or lobby["state"] != "flying":
+            return await c.answer("Раунд уже завершён 💥", show_alert=True)
 
-    setbal(chat_id, uid, row(chat_id, uid)[0] + amount)
+        p = lobby["players"].get(uid)
+        if not p:
+            return await c.answer("Ты не участвуешь в этом раунде ❌", show_alert=True)
+        if p["cashed_mult"] is not None:
+            return await c.answer(f"Ты уже забрал выигрыш на x{p['cashed_mult']:.2f}!", show_alert=True)
+
+        mult = lobby["cur_mult"]
+        amount = int(Decimal(p["bet"]) * Decimal(str(mult)))
+        p["cashed_mult"] = mult
+        p["won_amount"] = amount
+
+        setbal(chat_id, uid, row(chat_id, uid)[0] + amount)
+
     await c.answer(f"💰 Забрано {fmt_num(amount)} 💵 (x{mult:.2f})!")
 
     if lobby["state"] == "flying" and all(pl["cashed_mult"] is not None for pl in lobby["players"].values()):
