@@ -2351,18 +2351,18 @@ def roll_21_outcome(bal: int = 0, p_lvl: int = 0, p_luck_lvl: int = 0, luck_mult
     r = random.random()
 
     if progress < 0.50:
-        win_p = 0.55 + shop_bonus + luck_bonus
-        draw_p = win_p + 0.15
+        win_p = 0.40 + shop_bonus + luck_bonus
+        draw_p = win_p + 0.12
     elif progress < 0.70:
-        win_p = 0.42 + shop_bonus + luck_bonus
-        draw_p = win_p + 0.13
+        win_p = 0.33 + shop_bonus + luck_bonus
+        draw_p = win_p + 0.10
     else:
         if bal < 500_000_000_000:
-            win_p = 0.34 + shop_bonus + (luck_bonus * 0.6)
-            draw_p = win_p + 0.10
+            win_p = 0.27 + shop_bonus + (luck_bonus * 0.6)
+            draw_p = win_p + 0.08
         else:
-            win_p = 0.28 + shop_bonus + (luck_bonus * 0.4)
-            draw_p = win_p + 0.10
+            win_p = 0.22 + shop_bonus + (luck_bonus * 0.4)
+            draw_p = win_p + 0.08
 
     if r < win_p:
         return "win"
@@ -2378,7 +2378,7 @@ def draw_smart_card(deck: list[str], hand: list[str], want_safe: bool) -> str:
         safe = [c for c in deck if total(hand + [c]) <= 21]
         if safe:
             strong = [c for c in safe if total(hand + [c]) in (20, 21)]
-            if strong and random.random() < 0.45:
+            if strong and random.random() < 0.12:
                 chosen = random.choice(strong)
             else:
                 chosen = random.choice(safe)
