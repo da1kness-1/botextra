@@ -1213,6 +1213,9 @@ async def cb_shop_buy(c: CallbackQuery):
 
     # Перерождение и покупки за очки престижа
     if item == "rebirth":
+        if any(g["uid"] == uid for g in GAMES.values()) or any(uid in l["players"] for l in CRASH_LOBBIES.values()):
+            return await c.answer("❌ Сначала заверши все активные игры и дождись конца раунда в Краше!", show_alert=True)
+
         p_lvl, _, _, _ = get_prestige_info(uid)
         cur_price = get_prestige_price(p_lvl)
         if bal < cur_price:
