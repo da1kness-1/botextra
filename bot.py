@@ -430,7 +430,8 @@ async def setup_bot_commands():
     commands = [
         BotCommand(command="start", description="📋 Главное меню и список игр"),
         BotCommand(command="balance", description="💵 Проверить баланс, удачу и лимит"),
-        BotCommand(command="shop", description="🛒 Магазин кейсов, титулов и лимитов"),
+        BotCommand(command="shop", description="🛒 Магазин кейсов, титулов и перерождения"),
+        BotCommand(command="inv", description="🎒 Инвентарь титулов и званий"),
         BotCommand(command="bonus", description="🎁 Забрать ежедневный бонус"),
         BotCommand(command="top", description="🏆 Топ богачей чата"),
         BotCommand(command="help", description="ℹ️ Правила и команды"),
@@ -1274,8 +1275,10 @@ async def build_top_text(chat_id: int, mode: str) -> str:
                 pass
 
         u_title, _, _ = get_shop_profile(uid)
+        p_lvl, _, _, _ = get_prestige_info(uid)
+        p_badge = f" <b>[⭐{p_lvl}]</b>" if p_lvl > 0 else ""
         badge = f" [{format_title_html(u_title)}]" if u_title else ""
-        rows_txt.append(f"{medals[i]} {html.escape(name)}{badge} — <b>{fmt_num(bal)} 💵</b>")
+        rows_txt.append(f"{medals[i]} {html.escape(name)}{p_badge}{badge} — <b>{fmt_num(bal)} 💵</b>")
 
     return f"{title}\n<blockquote>" + "\n".join(rows_txt) + "</blockquote>"
 
