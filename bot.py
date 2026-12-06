@@ -869,6 +869,63 @@ async def cb_check_sub(c: CallbackQuery):
 
 # ------------------- АДМИН-ПАНЕЛЬ -------------------
 ADMIN_WAIT_RULES: set[int] = set()
+ECO_STATE: dict[int, dict] = {}
+ECO_LAST_WIPED: dict[int, list[int]] = {}
+
+UNIT_MAP = {
+    "t": 10**12,
+    "qa": 10**15,
+    "qi": 10**18,
+    "sx": 10**21,
+    "sp": 10**24,
+    "oc": 10**27,
+    "no": 10**30,
+    "dc": 10**33,
+}
+
+def parse_human_amount(text: str) -> int | None:
+    t = text.strip().lower().replace(" ", "").replace(",", ".")
+    for suf, mult in sorted(UNIT_MAP.items(), key=lambda x: -len(x[0])):
+        if t.endswith(suf):
+            num_part = t[:-len(suf)]
+            try:
+                val = Decimal(num_part) * Decimal(mult)
+                return int(val) if val >= 0 else None
+            except Exception:
+                return None
+    if t.isdigit():
+        return int(t)
+    return None
+
+def eco_panel_kb(uid: int) -> InlineKeyboardMarkup:
+    wiped_cnt = len(ECO_LAST_WIPED.get(uid, []))
+    rows = [
+        [InlineKeyboardButton(text="🔍 Посмотреть игроков выше порога", callback_data="eco|scan|0")],
+        [InlineKeyboardButton(text="✂️ Забрать / обрезать выше порога", callback_data="eco|wipe|0")],
+    ]
+    if wiped_cnt > 0:
+        rows.append([
+            InlineKeyboardButton(
+                text=f"🎁 Выдать компенсацию ({wiped_cnt} чел.)",
+                callback_data="eco|give_wiped|0",
+            )
+        ])
+    rows.append([InlineKeyboardButton(text="💵 Массово выдать по порогу (меньше/равно)", callback_data="eco|give_poor|0")])
+    rows.append([InlineKeyboardButton(text="⬅️ Назад в админку", callback_data="eco|back|0")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+def eco_panel_text(uid: int) -> str:
+    wiped_cnt = len(ECO_LAST_WIPED.get(uid, []))
+    return (
+        f"⚖️ <b>РЕГУЛЯТОР ЭКОНОМИКИ</b>\n"
+        f"<blockquote>"
+        f"• <b>Посмотреть игроков</b> — покажет список всех, у кого баланс выше указанной суммы.\n"
+        f"• <b>Забрать / обрезать</b> — спишет деньги у всех, у кого баланс выше порога, и запомнит их ID.\n"
+        f"• <b>Выдать компенсацию</b> — начислит нужную сумму тем, у кого вы только что забрали деньги (в памяти: <b>{wiped_cnt} чел.</b>).\n"
+        f"• <b>Массово выдать</b> — начислит деньги всем, у кого баланс меньше или равен указанному порогу (например, <code>0</code>).\n\n"
+        f"💡 <i>При вводе сумм можно писать сокращения: <code>50000</code>, <code>10t</code>, <code>5qa</code>, <code>1qi</code></i>"
+        f"</blockquote>"
+    )
 
 @dp.message(lambda m: m.from_user and m.from_user.id in ADMIN_WAIT_RULES and m.text)
 async def cmd_admin_save_rules(m: Message):
@@ -882,7 +939,6 @@ async def cmd_admin_save_rules(m: Message):
         return await m.answer("✅ Текст правил и меню сброшен на стандартный!")
     set_setting("menu_text", m.html_text or txt)
     await m.answer("✅ Новый текст правил и меню успешно сохранён!")
-
 @dp.message(Command("admin"))
 @dp.message(F.text.lower().in_({"админ", "👑 админ"}))
 async def cmd_admin(m: Message):
@@ -931,6 +987,13 @@ async def cb_admin(c: CallbackQuery):
             f"🍀 Твоя удача: {fmt_luck(val)}",
             reply_markup=admin_inline_kb(),
         )
+    elif action == "eco":
+        await c.answer()
+        await c.message.edit_text(
+            eco_panel_text(uid),
+            reply_markup=eco_panel_kb(uid),
+            parse_mode="HTML",
+        )
     elif action == "zero":
         setbal(chat, uid, 0)
         await c.answer("Баланс обнулён")
@@ -954,121 +1017,255 @@ async def cb_admin(c: CallbackQuery):
             "• Чтобы отменить — отправь `отмена`",
             parse_mode="Markdown",
         )
+@dp.callback_query(F.data.startswith("eco|"))
+async def cb_eco_menu(c: CallbackQuery):
+    uid = c.from_user.id
+    if not is_admin(uid):
+        return await c.answer("Доступ запрещён ❌", show_alert=True)
 
-@dp.message(F.text.regexp(r"(?i)^удача\s+(?:(\S+)\s+)?(\d+(?:\.\d+)?)$"))
-async def cmd_admin_luck(m: Message):
-    if not is_admin(m.from_user.id):
+    _, action, _ = c.data.split("|")
+    await c.answer()
+
+    if action == "back":
+        ECO_STATE.pop(uid, None)
+        return await c.message.edit_text(
+            f"👑 <b>Панель создателя</b> (твоя удача: 🍀 {fmt_luck(get_luck(c.message.chat.id, uid))})",
+            reply_markup=admin_inline_kb(),
+            parse_mode="HTML",
+        )
+
+    if action == "scan":
+        ECO_STATE[uid] = {"step": "scan_threshold"}
+        return await c.message.edit_text(
+            "🔍 <b>ПРОСМОТР БОГАЧЕЙ</b>\n\n"
+            "Введи минимальный порог баланса (например: <code>1qi</code> или <code>500qa</code>).\n"
+            "<i>Для отмены напиши <code>отмена</code>.</i>",
+            parse_mode="HTML",
+        )
+
+    if action == "wipe":
+        ECO_STATE[uid] = {"step": "wipe_threshold"}
+        return await c.message.edit_text(
+            "✂️ <b>МАССОВОЕ СПИСАНИЕ (ШАГ 1/2)</b>\n\n"
+            "Введи порог баланса. У всех игроков (кроме тебя), у кого денег <b>строго больше</b> этой суммы, баланс будет изменён.\n"
+            "Пример: <code>1qi</code>\n\n"
+            "<i>Для отмены напиши <code>отмена</code>.</i>",
+            parse_mode="HTML",
+        )
+
+    if action == "give_wiped":
+        targets = ECO_LAST_WIPED.get(uid, [])
+        if not targets:
+            return await c.message.edit_text("❌ Список пуст. Сначала выполни списание.", reply_markup=eco_panel_kb(uid), parse_mode="HTML")
+        ECO_STATE[uid] = {"step": "give_wiped_amount"}
+        return await c.message.edit_text(
+            f"🎁 <b>ВЫДАЧА КОМПЕНСАЦИИ ({len(targets)} чел.)</b>\n\n"
+            "Введи сумму, которую нужно <b>прибавить</b> каждому игроку из списка последнего списания (например: <code>100t</code> или <code>1qi</code>).\n\n"
+            "<i>Для отмены напиши <code>отмена</code>.</i>",
+            parse_mode="HTML",
+        )
+
+    if action == "give_poor":
+        ECO_STATE[uid] = {"step": "poor_threshold"}
+        return await c.message.edit_text(
+            "💵 <b>МАССОВАЯ ВЫДАЧА (ШАГ 1/2)</b>\n\n"
+            "Введи максимальный порог баланса. Деньги получат все, у кого баланс <b>меньше или равен</b> этой сумме.\n"
+            "Например, введи <code>0</code>, чтобы выдать тем, у кого по нулям.\n\n"
+            "<i>Для отмены напиши <code>отмена</code>.</i>",
+            parse_mode="HTML",
+        )
+@dp.message(lambda m: m.from_user and m.from_user.id in ECO_STATE and m.text)
+async def cmd_eco_input(m: Message):
+    uid = m.from_user.id
+    if not is_admin(uid):
+        ECO_STATE.pop(uid, None)
         return
-    parts = m.text.split()
-    mult = float(parts[-1])
 
-    if m.reply_to_message and not m.reply_to_message.from_user.is_bot:
-        target = m.reply_to_message.from_user
-        set_luck(m.chat.id, target.id, mult)
-        return await m.answer(f"👑 Игроку {html.escape(target.first_name or 'Игрок')} установлена удача 🍀 {fmt_luck(mult)}!", parse_mode="HTML")
+    txt = m.text.strip()
+    if txt.lower() == "отмена":
+        ECO_STATE.pop(uid, None)
+        return await m.answer("❌ Действие отменено.", reply_markup=eco_panel_kb(uid))
 
-    if len(parts) == 3:
-        who = parts[1]
-        target_id = await resolve_target_uid(m.chat.id, who)
-        if not target_id:
-            return await m.answer("❌ Не удалось найти игрока по @username или ID.")
-        set_luck(m.chat.id, target_id, mult)
-        return await m.answer(f"👑 Игроку <b>{html.escape(who)}</b> (<code>{target_id}</code>) установлена удача 🍀 {fmt_luck(mult)}!", parse_mode="HTML")
+    state = ECO_STATE[uid]
+    step = state["step"]
 
-    set_luck(m.chat.id, m.from_user.id, mult)
-    await m.answer(f"👑 Тебе установлена удача 🍀 {fmt_luck(mult)}!")
+    if step == "scan_threshold":
+        threshold = parse_human_amount(txt)
+        if threshold is None:
+            return await m.answer("❌ Неверный формат числа. Попробуй снова (например: <code>1qi</code> или <code>1000000</code>):", parse_mode="HTML")
 
-@dp.message(F.text.regexp(r"(?i)^себе\s+(\d+)$"))
-async def cmd_admin_self(m: Message):
-    if not is_admin(m.from_user.id):
-        return
-    amount = int(m.text.split()[1])
-    new_bal = row(m.chat.id, m.from_user.id)[0] + amount
-    setbal(m.chat.id, m.from_user.id, new_bal)
-    await m.answer(f"👑 Начислено себе +{fmt_num(amount)} 💵. Баланс: {fmt_num(new_bal)} 💵.")
+        rows = db.execute(
+            """SELECT u.uid, u.bal, COALESCE(un.first_name, 'Игрок'), un.username
+               FROM users u
+               LEFT JOIN user_names un ON u.uid = un.uid
+               WHERE u.chat = %s AND u.bal > %s AND u.uid <> %s
+               ORDER BY u.bal DESC LIMIT 30""",
+            (GLOBAL_CHAT, str(threshold), uid),
+        ).fetchall()
 
-@dp.message(F.text.regexp(r"(?i)^(выдать|забрать)\s+(?:(\S+)\s+)?(\d+)$"))
-async def cmd_admin_give_take(m: Message):
-    if not is_admin(m.from_user.id):
-        return
-    parts = m.text.split()
-    action = parts[0].lower()
-    amount = int(parts[-1])
+        total_cnt = db.execute(
+            "SELECT COUNT(*) FROM users WHERE chat = %s AND bal > %s AND uid <> %s",
+            (GLOBAL_CHAT, str(threshold), uid),
+        ).fetchone()[0]
 
-    target_id = None
-    target_label = ""
-
-    if m.reply_to_message and not m.reply_to_message.from_user.is_bot:
-        target = m.reply_to_message.from_user
-        target_id = target.id
-        target_label = html.escape(target.first_name or "Игрок")
-    elif len(parts) == 3:
-        who = parts[1]
-        target_id = await resolve_target_uid(m.chat.id, who)
-        if not target_id:
+        ECO_STATE.pop(uid, None)
+        if total_cnt == 0:
             return await m.answer(
-                "❌ Игрок не найден в базе. Укажи его цифровой ID (например: <code>забрать 123456789 50000</code>).",
+                f"✅ Игроков с балансом выше <b>{fmt_num(threshold)} 💵</b> не найдено.",
+                reply_markup=eco_panel_kb(uid),
                 parse_mode="HTML",
             )
-        target_label = html.escape(who)
-    else:
+
+        lines = []
+        for idx, (p_uid, p_bal, fname, uname) in enumerate(rows, 1):
+            tag = f" (@{uname})" if uname else ""
+            lines.append(f"{idx}. <b>{html.escape(fname)}</b>{tag} [<code>{p_uid}</code>] — <b>{fmt_num(int(p_bal))} 💵</b>")
+
+        more_note = f"\n<i>...и ещё {total_cnt - 30} чел.</i>" if total_cnt > 30 else ""
         return await m.answer(
-            "❌ Укажи игрока: ответом на сообщение, по @username или по ID.\n"
-            "Пример в ЛС: <code>забрать @username 50000</code> или <code>забрать 123456789 50000</code>",
+            f"🔍 <b>ИГРОКИ ВЫШЕ {fmt_num(threshold)} 💵 (Всего: {total_cnt})</b>\n"
+            f"<blockquote>" + "\n".join(lines) + more_note + "</blockquote>",
+            reply_markup=eco_panel_kb(uid),
             parse_mode="HTML",
         )
 
-    cur_bal = row(m.chat.id, target_id)[0]
+    if step == "wipe_threshold":
+        threshold = parse_human_amount(txt)
+        if threshold is None:
+            return await m.answer("❌ Неверный формат числа. Введи порог (например: <code>1qi</code>):", parse_mode="HTML")
 
-    if action == "выдать":
-        new_bal = cur_bal + amount
-        setbal(m.chat.id, target_id, new_bal)
-        await m.answer(
-            f"👑 Игроку <b>{target_label}</b> (<code>{target_id}</code>) выдано <b>+{fmt_num(amount)} 💵</b>!\n"
-            f"💰 Новый баланс: <b>{fmt_num(new_bal)} 💵</b>",
+        cnt = db.execute(
+            "SELECT COUNT(*) FROM users WHERE chat = %s AND bal > %s AND uid <> %s",
+            (GLOBAL_CHAT, str(threshold), uid),
+        ).fetchone()[0]
+
+        if cnt == 0:
+            ECO_STATE.pop(uid, None)
+            return await m.answer(
+                f"✅ Игроков с балансом выше <b>{fmt_num(threshold)} 💵</b> нет.",
+                reply_markup=eco_panel_kb(uid),
+                parse_mode="HTML",
+            )
+
+        state["threshold"] = threshold
+        state["step"] = "wipe_new_bal"
+        return await m.answer(
+            f"✂️ <b>МАССОВОЕ СПИСАНИЕ (ШАГ 2/2)</b>\n\n"
+            f"Найдено игроков выше <b>{fmt_num(threshold)} 💵</b>: <b>{cnt} чел.</b>\n"
+            f"Введи <b>новый баланс</b>, который останется у этих игроков:\n"
+            f"• Введи <code>0</code> — чтобы забрать <b>всё подчистую</b>.\n"
+            f"• Введи <code>1qi</code> (или другую сумму) — чтобы обрезать до этого лимита.",
             parse_mode="HTML",
         )
-    else:
-        new_bal = max(0, cur_bal - amount)
-        setbal(m.chat.id, target_id, new_bal)
-        await m.answer(
-            f"👑 У игрока <b>{target_label}</b> (<code>{target_id}</code>) забрано <b>-{fmt_num(amount)} 💵</b>!\n"
-            f"💰 Новый баланс: <b>{fmt_num(new_bal)} 💵</b>",
+
+    if step == "wipe_new_bal":
+        new_bal = parse_human_amount(txt)
+        if new_bal is None:
+            return await m.answer("❌ Неверный формат числа. Введи новый баланс (например: <code>0</code> или <code>500t</code>):", parse_mode="HTML")
+
+        threshold = state["threshold"]
+        target_rows = db.execute(
+            "SELECT uid FROM users WHERE chat = %s AND bal > %s AND uid <> %s",
+            (GLOBAL_CHAT, str(threshold), uid),
+        ).fetchall()
+        target_uids = [int(r[0]) for r in target_rows]
+
+        if target_uids:
+            db.execute(
+                "UPDATE users SET bal = %s WHERE chat = %s AND bal > %s AND uid <> %s",
+                (str(new_bal), GLOBAL_CHAT, str(threshold), uid),
+            )
+            ECO_LAST_WIPED[uid] = target_uids
+
+        ECO_STATE.pop(uid, None)
+        return await m.answer(
+            f"✅ <b>СПИСАНИЕ ВЫПОЛНЕНО!</b>\n"
+            f"<blockquote>"
+            f"👥 Затронуто игроков: <b>{len(target_uids)}</b> (их ID сохранены для выдачи компенсации)\n"
+            f"📉 Порог списания: <b>> {fmt_num(threshold)} 💵</b>\n"
+            f"💰 Новый баланс этих игроков: <b>{fmt_num(new_bal)} 💵</b>"
+            f"</blockquote>",
+            reply_markup=eco_panel_kb(uid),
             parse_mode="HTML",
         )
 
-@dp.message(F.text.regexp(r"(?i)^(безлимит|вернутьлимит|сброслимит)(?:\s+(\S+))?$"))
-async def cmd_admin_limits(m: Message):
-    if not is_admin(m.from_user.id):
-        return
-    parts = m.text.split()
-    cmd = parts[0].lower()
+    if step == "give_wiped_amount":
+        add_amount = parse_human_amount(txt)
+        if add_amount is None or add_amount <= 0:
+            return await m.answer("❌ Введи положительную сумму (например: <code>50t</code> или <code>1qi</code>):", parse_mode="HTML")
 
-    target_id = None
-    target_label = ""
+        targets = ECO_LAST_WIPED.get(uid, [])
+        if targets:
+            db.execute(
+                "UPDATE users SET bal = bal + %s WHERE chat = %s AND uid = ANY(%s)",
+                (str(add_amount), GLOBAL_CHAT, targets),
+            )
 
-    if m.reply_to_message and not m.reply_to_message.from_user.is_bot:
-        target = m.reply_to_message.from_user
-        target_id = target.id
-        target_label = html.escape(target.first_name or "Игрок")
-    elif len(parts) == 2:
-        who = parts[1]
-        target_id = await resolve_target_uid(m.chat.id, who)
-        if not target_id:
-            return await m.answer("❌ Игрок не найден в базе. Укажи @username или цифровой ID.")
-        target_label = html.escape(who)
-    else:
-        return await m.answer("❌ Ответь (Reply) на сообщение игрока или укажи @username / ID.")
+        ECO_STATE.pop(uid, None)
+        return await m.answer(
+            f"🎁 <b>КОМПЕНСАЦИЯ НАЧИСЛЕНА!</b>\n"
+            f"<blockquote>"
+            f"👥 Получили выплату: <b>{len(targets)} чел.</b>\n"
+            f"💵 Каждому добавлено: <b>+{fmt_num(add_amount)} 💵</b>"
+            f"</blockquote>",
+            reply_markup=eco_panel_kb(uid),
+            parse_mode="HTML",
+        )
 
-    if cmd == "безлимит":
-        set_unlimited(m.chat.id, target_id, 1)
-        await m.answer(f"👑 Игроку <b>{target_label}</b> (<code>{target_id}</code>) включён безлимит на переводы!", parse_mode="HTML")
-    elif cmd == "вернутьлимит":
-        set_unlimited(m.chat.id, target_id, 0)
-        await m.answer(f"👑 Игроку <b>{target_label}</b> (<code>{target_id}</code>) возвращён стандартный лимит!", parse_mode="HTML")
-    elif cmd == "сброслимит":
-        reset_daily_sent(m.chat.id, target_id)
-        await m.answer(f"👑 Игроку <b>{target_label}</b> (<code>{target_id}</code>) сброшен потраченный за сегодня лимит!", parse_mode="HTML")
+    if step == "poor_threshold":
+        threshold = parse_human_amount(txt)
+        if threshold is None:
+            return await m.answer("❌ Неверный формат числа. Введи порог (например: <code>0</code> или <code>1000</code>):", parse_mode="HTML")
+
+        cnt = db.execute(
+            "SELECT COUNT(*) FROM users WHERE chat = %s AND bal <= %s AND uid <> %s",
+            (GLOBAL_CHAT, str(threshold), uid),
+        ).fetchone()[0]
+
+        if cnt == 0:
+            ECO_STATE.pop(uid, None)
+            return await m.answer(
+                f"✅ Игроков с балансом ≤ <b>{fmt_num(threshold)} 💵</b> не найдено.",
+                reply_markup=eco_panel_kb(uid),
+                parse_mode="HTML",
+            )
+
+        state["threshold"] = threshold
+        state["step"] = "poor_add_amount"
+        return await m.answer(
+            f"💵 <b>МАССОВАЯ ВЫДАЧА (ШАГ 2/2)</b>\n\n"
+            f"Найдено игроков с балансом ≤ <b>{fmt_num(threshold)} 💵</b>: <b>{cnt} чел.</b>\n"
+            f"Введи сумму, которую нужно <b>прибавить</b> каждому из них:",
+            parse_mode="HTML",
+        )
+
+    if step == "poor_add_amount":
+        add_amount = parse_human_amount(txt)
+        if add_amount is None or add_amount <= 0:
+            return await m.answer("❌ Введи положительную сумму:", parse_mode="HTML")
+
+        threshold = state["threshold"]
+        cnt = db.execute(
+            "SELECT COUNT(*) FROM users WHERE chat = %s AND bal <= %s AND uid <> %s",
+            (GLOBAL_CHAT, str(threshold), uid),
+        ).fetchone()[0]
+
+        if cnt > 0:
+            db.execute(
+                "UPDATE users SET bal = bal + %s WHERE chat = %s AND bal <= %s AND uid <> %s",
+                (str(add_amount), GLOBAL_CHAT, str(threshold), uid),
+            )
+
+        ECO_STATE.pop(uid, None)
+        return await m.answer(
+            f"✅ <b>МАССОВАЯ ВЫДАЧА ВЫПОЛНЕНА!</b>\n"
+            f"<blockquote>"
+            f"👥 Получили выплату: <b>{cnt} чел.</b> (чей баланс был ≤ {fmt_num(threshold)} 💵)\n"
+            f"💵 Каждому добавлено: <b>+{fmt_num(add_amount)} 💵</b>"
+            f"</blockquote>",
+            reply_markup=eco_panel_kb(uid),
+            parse_mode="HTML",
+        )
 
 # ------------------- МАГАЗИН (Часть 1: Меню и навигация) -------------------
 def shop_main_kb(uid: int) -> InlineKeyboardMarkup:
