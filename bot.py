@@ -469,9 +469,6 @@ def admin_inline_kb() -> InlineKeyboardMarkup:
             InlineKeyboardButton(text="🍀 +50% (админ)", callback_data="adm|luck|100"),
         ],
         [
-            InlineKeyboardButton(text="⚖️ Регулятор экономики", callback_data="adm|eco|0"),
-        ],
-        [
             InlineKeyboardButton(text="📝 Изменить правила", callback_data="adm|rules|0"),
         ],
         [
@@ -1269,6 +1266,120 @@ async def cmd_eco_input(m: Message):
             reply_markup=eco_panel_kb(uid),
             parse_mode="HTML",
         )
+@dp.message(F.text.regexp(r"(?i)^удача\s+(?:(\S+)\s+)?(\d+(?:\.\d+)?)$"))
+async def cmd_admin_luck(m: Message):
+    if not is_admin(m.from_user.id):
+        return
+    parts = m.text.split()
+    mult = float(parts[-1])
+
+    if m.reply_to_message and not m.reply_to_message.from_user.is_bot:
+        target = m.reply_to_message.from_user
+        set_luck(m.chat.id, target.id, mult)
+        return await m.answer(f"👑 Игроку {html.escape(target.first_name or 'Игрок')} установлена удача 🍀 {fmt_luck(mult)}!", parse_mode="HTML")
+
+    if len(parts) == 3:
+        who = parts[1]
+        target_id = await resolve_target_uid(m.chat.id, who)
+        if not target_id:
+            return await m.answer("❌ Не удалось найти игрока по @username или ID.")
+        set_luck(m.chat.id, target_id, mult)
+        return await m.answer(f"👑 Игроку <b>{html.escape(who)}</b> (<code>{target_id}</code>) установлена удача 🍀 {fmt_luck(mult)}!", parse_mode="HTML")
+
+    set_luck(m.chat.id, m.from_user.id, mult)
+    await m.answer(f"👑 Тебе установлена удача 🍀 {fmt_luck(mult)}!")
+
+@dp.message(F.text.regexp(r"(?i)^себе\s+(\d+)$"))
+async def cmd_admin_self(m: Message):
+    if not is_admin(m.from_user.id):
+        return
+    amount = int(m.text.split()[1])
+    new_bal = row(m.chat.id, m.from_user.id)[0] + amount
+    setbal(m.chat.id, m.from_user.id, new_bal)
+    await m.answer(f"👑 Начислено себе +{fmt_num(amount)} 💵. Баланс: {fmt_num(new_bal)} 💵.")
+
+@dp.message(F.text.regexp(r"(?i)^(выдать|забрать)\s+(?:(\S+)\s+)?(\d+)$"))
+async def cmd_admin_give_take(m: Message):
+    if not is_admin(m.from_user.id):
+        return
+    parts = m.text.split()
+    action = parts[0].lower()
+    amount = int(parts[-1])
+
+    target_id = None
+    target_label = ""
+
+    if m.reply_to_message and not m.reply_to_message.from_user.is_bot:
+        target = m.reply_to_message.from_user
+        target_id = target.id
+        target_label = html.escape(target.first_name or "Игрок")
+    elif len(parts) == 3:
+        who = parts[1]
+        target_id = await resolve_target_uid(m.chat.id, who)
+        if not target_id:
+            return await m.answer(
+                "❌ Игрок не найден в базе. Укажи его цифровой ID (например: <code>забрать 123456789 50000</code>).",
+                parse_mode="HTML",
+            )
+        target_label = html.escape(who)
+    else:
+        return await m.answer(
+            "❌ Укажи игрока: ответом на сообщение, по @username или по ID.\n"
+            "Пример в ЛС: <code>забрать @username 50000</code> или <code>забрать 123456789 50000</code>",
+            parse_mode="HTML",
+        )
+
+    cur_bal = row(m.chat.id, target_id)[0]
+
+    if action == "выдать":
+        new_bal = cur_bal + amount
+        setbal(m.chat.id, target_id, new_bal)
+        await m.answer(
+            f"👑 Игроку <b>{target_label}</b> (<code>{target_id}</code>) выдано <b>+{fmt_num(amount)} 💵</b>!\n"
+            f"💰 Новый баланс: <b>{fmt_num(new_bal)} 💵</b>",
+            parse_mode="HTML",
+        )
+    else:
+        new_bal = max(0, cur_bal - amount)
+        setbal(m.chat.id, target_id, new_bal)
+        await m.answer(
+            f"👑 У игрока <b>{target_label}</b> (<code>{target_id}</code>) забрано <b>-{fmt_num(amount)} 💵</b>!\n"
+            f"💰 Новый баланс: <b>{fmt_num(new_bal)} 💵</b>",
+            parse_mode="HTML",
+        )
+
+@dp.message(F.text.regexp(r"(?i)^(безлимит|вернутьлимит|сброслимит)(?:\s+(\S+))?$"))
+async def cmd_admin_limits(m: Message):
+    if not is_admin(m.from_user.id):
+        return
+    parts = m.text.split()
+    cmd = parts[0].lower()
+
+    target_id = None
+    target_label = ""
+
+    if m.reply_to_message and not m.reply_to_message.from_user.is_bot:
+        target = m.reply_to_message.from_user
+        target_id = target.id
+        target_label = html.escape(target.first_name or "Игрок")
+    elif len(parts) == 2:
+        who = parts[1]
+        target_id = await resolve_target_uid(m.chat.id, who)
+        if not target_id:
+            return await m.answer("❌ Игрок не найден в базе. Укажи @username или цифровой ID.")
+        target_label = html.escape(who)
+    else:
+        return await m.answer("❌ Ответь (Reply) на сообщение игрока или укажи @username / ID.")
+
+    if cmd == "безлимит":
+        set_unlimited(m.chat.id, target_id, 1)
+        await m.answer(f"👑 Игроку <b>{target_label}</b> (<code>{target_id}</code>) включён безлимит на переводы!", parse_mode="HTML")
+    elif cmd == "вернутьлимит":
+        set_unlimited(m.chat.id, target_id, 0)
+        await m.answer(f"👑 Игроку <b>{target_label}</b> (<code>{target_id}</code>) возвращён стандартный лимит!", parse_mode="HTML")
+    elif cmd == "сброслимит":
+        reset_daily_sent(m.chat.id, target_id)
+        await m.answer(f"👑 Игроку <b>{target_label}</b> (<code>{target_id}</code>) сброшен потраченный за сегодня лимит!", parse_mode="HTML")
 
 # ------------------- МАГАЗИН (Часть 1: Меню и навигация) -------------------
 def shop_main_kb(uid: int) -> InlineKeyboardMarkup:
