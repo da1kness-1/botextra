@@ -2321,28 +2321,29 @@ def format_table(g, reveal_dealer: bool = False) -> str:
         f"</blockquote>"
     )
 
-def roll_21_outcome(bal: int = 0, p_lvl: int = 0, p_luck_lvl: int = 0) -> str:
+def roll_21_outcome(bal: int = 0, p_lvl: int = 0, p_luck_lvl: int = 0, luck_mult: float = 1.0) -> str:
     soft_cap = PRESTIGE_PRICE * (2 ** max(0, p_lvl))
     progress = bal / soft_cap
     shop_bonus = min(0.075, p_luck_lvl * 0.015)
+    luck_bonus = get_luck_bonus_pct(luck_mult) / 100.0
     r = random.random()
 
     if progress < 0.50:
-        # 0% – 50% пути: удача выше среднего (45% победа + бонус престижа, 15% ничья)
-        win_p = 0.45 + shop_bonus
+        # 0% – 50% пути: повышенный шанс победы (55% + удача)
+        win_p = 0.55 + shop_bonus + luck_bonus
         draw_p = win_p + 0.15
     elif progress < 0.70:
-        # 50% – 70% пути: нормальная удача (32% победа + бонус престижа, 10% ничья)
-        win_p = 0.32 + shop_bonus
-        draw_p = win_p + 0.10
+        # 50% – 70% пути: хороший шанс победы (42% + удача)
+        win_p = 0.42 + shop_bonus + luck_bonus
+        draw_p = win_p + 0.13
     else:
-        # 70% – 100%+ пути: как было раньше (+ бонус престижа)
+        # 70% – 100%+ пути: сбалансированный шанс (28–34% + удача)
         if bal < 500_000_000_000:
-            win_p = 0.18 + shop_bonus
-            draw_p = win_p + 0.07
+            win_p = 0.34 + shop_bonus + (luck_bonus * 0.6)
+            draw_p = win_p + 0.10
         else:
-            win_p = 0.12 + shop_bonus
-            draw_p = win_p + 0.05
+            win_p = 0.28 + shop_bonus + (luck_bonus * 0.4)
+            draw_p = win_p + 0.10
 
     if r < win_p:
         return "win"
@@ -2356,7 +2357,12 @@ def draw_smart_card(deck: list[str], hand: list[str], want_safe: bool) -> str:
     if want_safe:
         safe = [c for c in deck if total(hand + [c]) <= 21]
         if safe:
-            chosen = random.choice(safe)
+            # С вероятностью 45% подбираем карту на 20 или 21 очко, чтобы они выпадали чаще
+            strong = [c for c in safe if total(hand + [c]) in (20, 21)]
+            if strong and random.random() < 0.45:
+                chosen = random.choice(strong)
+            else:
+                chosen = random.choice(safe)
             deck.remove(chosen)
             return chosen
     return deck.pop()
@@ -2368,13 +2374,15 @@ async def cmd_cards(m: Message):
         return
     mode = "bj" if m.text.lower().startswith(("блэкджек", "бж")) else "21"
     bal = row(m.chat.id, m.from_user.id)[0]
+    luck_mult = get_luck(m.chat.id, m.from_user.id)
     p_lvl, _, p_luck_lvl, _ = get_prestige_info(m.from_user.id)
-    outcome = roll_21_outcome(bal, p_lvl, p_luck_lvl)
+    outcome = roll_21_outcome(bal, p_lvl, p_luck_lvl, luck_mult)
     deck = new_deck()
     random.shuffle(deck)
 
     player = [deck.pop(), deck.pop()]
-    if outcome != "win" and total(player) == 21:
+    # Если выпал чистый Блэкджек (21 с раздачи) — оставляем его игроку при win или с шансом 40%
+    if total(player) == 21 and outcome == "lose" and random.random() < 0.60:
         deck.append(player.pop())
         random.shuffle(deck)
         non_ten = [c for c in deck if card_value(c) < 10]
@@ -2415,7 +2423,7 @@ async def cb_hit(c: CallbackQuery):
 
     g["locked"] = True
     try:
-        want_safe = (g["outcome"] == "win" and total(g["player"]) <= 19)
+        want_safe = (g["outcome"] in ("win", "draw") and total(g["player"]) <= 19)
         card = draw_smart_card(g["deck"], g["player"], want_safe)
         g["player"].append(card)
         t = total(g["player"])
@@ -2455,7 +2463,6 @@ async def cb_stand(c: CallbackQuery):
     if g.get("locked"):
         return await c.answer("Подожди, ход обрабатывается ⏳")
 
-    # Удаляем игру ДО расчётов — защита от двойного клика по «Хватит»
     g = GAMES.pop(gid, None)
     if not g:
         return await c.answer("Игра уже завершена!", show_alert=True)
