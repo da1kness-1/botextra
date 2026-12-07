@@ -3150,7 +3150,10 @@ async def _run_crash_round(chat_id: int, lobby: dict):
         if all(p["cashed_mult"] is not None for p in lobby["players"].values()):
             lobby["state"] = "ended"
             CRASH_LOBBIES.pop(chat_id, None)
-            await _safe_edit_final(msg, render_crash_end(lobby, lobby["cur_mult"]))
+            await _safe_edit_final(
+                msg,
+                render_crash_end(lobby, round(crash_at, 2), max_reached=(crash_at >= 100.0)),
+            )
             return
 
         if cur < 5.00:
@@ -3165,7 +3168,7 @@ async def _run_crash_round(chat_id: int, lobby: dict):
         if crash_at <= nxt:
             lobby["state"] = "ended"
             CRASH_LOBBIES.pop(chat_id, None)
-            real_crash = nxt if crash_at > cur else round(crash_at, 2)
+            real_crash = round(crash_at, 2)
             await _safe_edit_final(msg, render_crash_end(lobby, real_crash))
             return
 
@@ -3242,6 +3245,7 @@ async def cb_crash_quick_join(c: CallbackQuery):
             "won_amount": 0,
         }
         setbal(chat_id, uid, bal - bet)
+        add_ref_game(uid)
 
     await c.answer(f"✅ Ставка {fmt_num(bet)} 💵 принята!")
     try:
@@ -3281,7 +3285,11 @@ async def cb_crash_multi_cash(c: CallbackQuery):
     if lobby["state"] == "flying" and all(pl["cashed_mult"] is not None for pl in lobby["players"].values()):
         lobby["state"] = "ended"
         CRASH_LOBBIES.pop(chat_id, None)
-        await _safe_edit_final(lobby["msg"], render_crash_end(lobby, lobby["cur_mult"]))
+        real_crash = round(lobby["crash_at"], 2)
+        await _safe_edit_final(
+            lobby["msg"],
+            render_crash_end(lobby, real_crash, max_reached=(real_crash >= 100.0)),
+        )
 
 # ---------------- вебхук / поллинг ----------------
 async def webhook_handler(request: web.Request):
