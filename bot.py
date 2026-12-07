@@ -2562,17 +2562,17 @@ def roll_21_outcome(bal: int = 0, p_lvl: int = 0, p_luck_lvl: int = 0, luck_mult
     r = random.random()
 
     if progress < 0.50:
-        win_p = 0.40 + shop_bonus + luck_bonus
+        win_p = 0.45 + shop_bonus + luck_bonus
         draw_p = win_p + 0.12
     elif progress < 0.70:
-        win_p = 0.33 + shop_bonus + luck_bonus
+        win_p = 0.40 + shop_bonus + luck_bonus
         draw_p = win_p + 0.10
     else:
         if bal < 500_000_000_000:
-            win_p = 0.27 + shop_bonus + (luck_bonus * 0.6)
+            win_p = 0.35 + shop_bonus + (luck_bonus * 0.6)
             draw_p = win_p + 0.08
         else:
-            win_p = 0.22 + shop_bonus + (luck_bonus * 0.4)
+            win_p = 0.35 + shop_bonus + (luck_bonus * 0.4)
             draw_p = win_p + 0.08
 
     if r < win_p:
