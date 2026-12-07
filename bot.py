@@ -748,7 +748,9 @@ async def cmd_start(m: Message):
 async def cmd_ref(m: Message):
     uid = m.from_user.id
     bot_info = await bot.get_me()
-    ref_link = f"https://t.me{bot_info.username}?start=ref_{uid}"
+    ref_link = f"https://t.me/{bot_info.username}?start=ref_{uid}"
+
+
 
     done_cnt = db.execute(
         "SELECT COUNT(*) FROM referrals WHERE referrer_id=? AND rewarded=1",
