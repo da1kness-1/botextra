@@ -522,6 +522,10 @@ GAMES = {}
 USER_LOCKS: dict[int, asyncio.Lock] = {}
 
 def get_user_lock(uid: int) -> asyncio.Lock:
+    if len(USER_LOCKS) > 5000:
+        free_keys = [k for k, v in USER_LOCKS.items() if not v.locked()]
+        for k in free_keys[:2500]:
+            USER_LOCKS.pop(k, None)
     if uid not in USER_LOCKS:
         USER_LOCKS[uid] = asyncio.Lock()
     return USER_LOCKS[uid]
@@ -1030,7 +1034,7 @@ async def cb_check_sub(c: CallbackQuery):
     else:
         await c.answer("❌ Ты ещё не подписался на канал! Подпишись и нажми снова.", show_alert=True)
 
-# ------------------- АДМИН-ПАНЕЛЬ -------------------
+# ------------------- АДМИН-ПАНЕЛЬ (Часть 1) -------------------
 ADMIN_WAIT_RULES: set[int] = set()
 ECO_STATE: dict[int, dict] = {}
 ECO_LAST_WIPED: dict[int, list[int]] = {}
@@ -1045,6 +1049,49 @@ UNIT_MAP = {
     "no": 10**30,
     "dc": 10**33,
 }
+
+def admin_inline_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="💵 +100K", callback_data="adm|add|100000"),
+            InlineKeyboardButton(text="💵 +1M", callback_data="adm|add|1000000"),
+            InlineKeyboardButton(text="💵 +100M", callback_data="adm|add|100000000"),
+        ],
+        [
+            InlineKeyboardButton(text="🍀 0%", callback_data="adm|luck|1"),
+            InlineKeyboardButton(text="🍀 +4%", callback_data="adm|luck|10"),
+            InlineKeyboardButton(text="🍀 +50% (Бог)", callback_data="adm|luck|100"),
+        ],
+        [
+            InlineKeyboardButton(text="⚖️ Регулятор экономики", callback_data="adm|eco|0"),
+        ],
+        [
+            InlineKeyboardButton(text="📝 Изменить правила", callback_data="adm|rules|0"),
+            InlineKeyboardButton(text="📊 Статистика", callback_data="adm|stat|0"),
+        ],
+        [
+            InlineKeyboardButton(text="🗑 Обнулить свой баланс", callback_data="adm|zero|0"),
+        ],
+    ])
+
+def render_admin_home(chat_id: int, uid: int) -> str:
+    cur_bal = row(chat_id, uid)[0]
+    cur_luck = get_luck(chat_id, uid)
+    return (
+        f"👑 <b>ПАНЕЛЬ СОЗДАТЕЛЯ</b>\n"
+        f"<blockquote>"
+        f"💵 Твой баланс: <b>{fmt_num(cur_bal)} 💵</b>\n"
+        f"🍀 Твоя удача: <b>{fmt_luck(cur_luck)}</b>"
+        f"</blockquote>\n"
+        f"🛠 <b>Быстрые команды (в ЛС или Reply в чате):</b>\n"
+        f"<blockquote>"
+        f"💰 <code>себе [сумма]</code> — выдать себе\n"
+        f"➕ <code>выдать [@user/ID] [сумма]</code> — начислить игроку\n"
+        f"➖ <code>забрать [@user/ID] [сумма]</code> — списать у игрока\n"
+        f"🍀 <code>удача [@user/ID] [1–100]</code> — крутить удачу\n"
+        f"♾ <code>безлимит</code> · <code>вернутьлимит</code> · <code>сброслимит</code>"
+        f"</blockquote>"
+    )
 
 def parse_human_amount(text: str) -> int | None:
     t = text.strip().lower().replace(" ", "").replace(",", ".")
@@ -1063,7 +1110,7 @@ def parse_human_amount(text: str) -> int | None:
 def eco_panel_kb(uid: int) -> InlineKeyboardMarkup:
     wiped_cnt = len(ECO_LAST_WIPED.get(uid, []))
     rows = [
-        [InlineKeyboardButton(text="🔍 Посмотреть игроков выше порога", callback_data="eco|scan|0")],
+        [InlineKeyboardButton(text="🔍 Список игроков выше порога", callback_data="eco|scan|0")],
         [InlineKeyboardButton(text="✂️ Забрать / обрезать выше порога", callback_data="eco|wipe|0")],
     ]
     if wiped_cnt > 0:
@@ -1073,7 +1120,7 @@ def eco_panel_kb(uid: int) -> InlineKeyboardMarkup:
                 callback_data="eco|give_wiped|0",
             )
         ])
-    rows.append([InlineKeyboardButton(text="💵 Массово выдать по порогу (меньше/равно)", callback_data="eco|give_poor|0")])
+    rows.append([InlineKeyboardButton(text="💵 Массово выдать (меньше/равно)", callback_data="eco|give_poor|0")])
     rows.append([InlineKeyboardButton(text="⬅️ Назад в админку", callback_data="eco|back|0")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -1082,46 +1129,36 @@ def eco_panel_text(uid: int) -> str:
     return (
         f"⚖️ <b>РЕГУЛЯТОР ЭКОНОМИКИ</b>\n"
         f"<blockquote>"
-        f"• <b>Посмотреть игроков</b> — покажет список всех, у кого баланс выше указанной суммы.\n"
-        f"• <b>Забрать / обрезать</b> — спишет деньги у всех, у кого баланс выше порога, и запомнит их ID.\n"
-        f"• <b>Выдать компенсацию</b> — начислит нужную сумму тем, у кого вы только что забрали деньги (в памяти: <b>{wiped_cnt} чел.</b>).\n"
-        f"• <b>Массово выдать</b> — начислит деньги всем, у кого баланс меньше или равен указанному порогу (например, <code>0</code>).\n\n"
-        f"💡 <i>При вводе сумм можно писать сокращения: <code>50000</code>, <code>10t</code>, <code>5qa</code>, <code>1qi</code></i>"
+        f"🔍 <b>Список игроков</b> — покажет всех, у кого баланс выше порога.\n"
+        f"✂️ <b>Забрать / обрезать</b> — спишет деньги выше порога и запомнит ID.\n"
+        f"🎁 <b>Компенсация</b> — вернёт сумму затронутым игрокам (в памяти: <b>{wiped_cnt} чел.</b>).\n"
+        f"💵 <b>Массово выдать</b> — начислит деньги тем, у кого баланс ≤ порога.\n\n"
+        f"💡 <i>Поддерживаются суффиксы: <code>50000</code>, <code>10t</code>, <code>5qa</code>, <code>1qi</code></i>"
         f"</blockquote>"
     )
 
-@dp.message(lambda m: m.from_user and m.from_user.id in ADMIN_WAIT_RULES and m.text)
+@dp.message(lambda m: m.from_user and m.from_user.id in ADMIN_WAIT_RULES and m.text and not is_bot_command(m.text))
 async def cmd_admin_save_rules(m: Message):
     uid = m.from_user.id
     ADMIN_WAIT_RULES.discard(uid)
     txt = m.text.strip()
     if txt.lower() == "отмена":
-        return await m.answer("❌ Изменение правил отменено.")
+        return await m.answer("❌ Изменение правил отменено.", reply_markup=admin_inline_kb())
     if txt.lower() == "сброс":
         set_setting("menu_text", MENU)
-        return await m.answer("✅ Текст правил и меню сброшен на стандартный!")
+        return await m.answer("✅ Текст правил и меню сброшен на стандартный!", reply_markup=admin_inline_kb())
     set_setting("menu_text", m.html_text or txt)
-    await m.answer("✅ Новый текст правил и меню успешно сохранён!")
+    await m.answer("✅ Новый текст правил и меню успешно сохранён!", reply_markup=admin_inline_kb())
+
 @dp.message(Command("admin"))
 @dp.message(F.text.lower().in_({"админ", "👑 админ"}))
 async def cmd_admin(m: Message):
     if not is_admin(m.from_user.id):
         return
-    cur_luck = get_luck(m.chat.id, m.from_user.id)
+    ADMIN_WAIT_RULES.discard(m.from_user.id)
+    ECO_STATE.pop(m.from_user.id, None)
     await m.answer(
-        f"👑 <b>Панель создателя</b> (твоя удача: 🍀 {fmt_luck(cur_luck)})\n\n"
-        "• Кнопки ниже — деньги и удача для себя\n"
-        "• <code>себе 50000</code> — начислить себе любую сумму\n\n"
-        "🍀 <b>Управление удачей (уровень 1 = +0%, 10 = +4%, 100 = +50%):</b>\n"
-        "• Себе: <code>удача 10</code>\n"
-        "• Игроку (в чате Reply или в ЛС): <code>удача @username 10</code> / <code>удача ID 10</code>\n\n"
-        "💵 <b>Управление балансом (в чате Reply или в ЛС с ботом):</b>\n"
-        "• Выдать: <code>выдать 50000</code> (Reply) или <code>выдать @username 50000</code> / <code>выдать ID 50000</code>\n"
-        "• Забрать: <code>забрать 50000</code> (Reply) или <code>забрать @username 50000</code> / <code>забрать ID 50000</code>\n\n"
-        "💸 <b>Лимиты переводов (в чате Reply или в ЛС с ботом):</b>\n"
-        "• <code>безлимит</code> / <code>безлимит @username</code> / <code>безлимит ID</code>\n"
-        "• <code>вернутьлимит</code> / <code>вернутьлимит @username</code> / <code>вернутьлимит ID</code>\n"
-        "• <code>сброслимит</code> / <code>сброслимит @username</code> / <code>сброслимит ID</code>",
+        render_admin_home(m.chat.id, m.from_user.id),
         reply_markup=admin_inline_kb(),
         parse_mode="HTML",
     )
@@ -1133,22 +1170,31 @@ async def cb_admin(c: CallbackQuery):
     parts = c.data.split("|")
     action, val = parts[1], float(parts[2])
     chat, uid = c.message.chat.id, c.from_user.id
-    if action == "add":
+
+    if action == "home":
+        ADMIN_WAIT_RULES.discard(uid)
+        await c.answer()
+        await c.message.edit_text(
+            render_admin_home(chat, uid),
+            reply_markup=admin_inline_kb(),
+            parse_mode="HTML",
+        )
+    elif action == "add":
         new_bal = row(chat, uid)[0] + int(val)
         setbal(chat, uid, new_bal)
-        await c.answer(f"+{int(val)} 💵 начислено!")
+        await c.answer(f"💵 +{fmt_num(int(val))} начислено!")
         await c.message.edit_text(
-            f"👑 Панель создателя\n💵 Твой баланс: {fmt_num(new_bal)}\n"
-            f"🍀 Твоя удача: {fmt_luck(get_luck(chat, uid))}",
+            render_admin_home(chat, uid),
             reply_markup=admin_inline_kb(),
+            parse_mode="HTML",
         )
     elif action == "luck":
         set_luck(chat, uid, val)
-        await c.answer(f"Установлена удача 🍀 {fmt_luck(val)}!")
+        await c.answer(f"🍀 Установлена удача {fmt_luck(val)}!")
         await c.message.edit_text(
-            f"👑 Панель создателя\n💵 Твой баланс: {fmt_num(row(chat, uid)[0])}\n"
-            f"🍀 Твоя удача: {fmt_luck(val)}",
+            render_admin_home(chat, uid),
             reply_markup=admin_inline_kb(),
+            parse_mode="HTML",
         )
     elif action == "eco":
         await c.answer()
@@ -1159,27 +1205,48 @@ async def cb_admin(c: CallbackQuery):
         )
     elif action == "zero":
         setbal(chat, uid, 0)
-        await c.answer("Баланс обнулён")
+        await c.answer("🗑 Баланс обнулён")
         await c.message.edit_text(
-            f"👑 Панель создателя\n💵 Твой баланс: 0\n🍀 Твоя удача: {fmt_luck(get_luck(chat, uid))}",
+            render_admin_home(chat, uid),
             reply_markup=admin_inline_kb(),
+            parse_mode="HTML",
         )
     elif action == "stat":
         total_users = db.execute("SELECT COUNT(DISTINCT uid) FROM users").fetchone()[0]
+        total_money = db.execute("SELECT COALESCE(SUM(bal), 0) FROM users WHERE chat = %s", (GLOBAL_CHAT,)).fetchone()[0]
         await c.answer()
+        back_kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="⬅️ Назад в админку", callback_data="adm|home|0")]
+        ])
         await c.message.edit_text(
-            f"👑 Панель создателя\n👥 Уникальных игроков в базе: {total_users}\n🎮 Активных игр сейчас: {len(GAMES)}",
-            reply_markup=admin_inline_kb(),
+            f"📊 <b>СТАТИСТИКА ПРОЕКТА</b>\n"
+            f"<blockquote>"
+            f"👥 Уникальных игроков в базе: <b>{total_users}</b>\n"
+            f"💰 Общая денежная масса: <b>{fmt_num(int(total_money))} 💵</b>\n"
+            f"🎮 Активных одиночных игр: <b>{len(GAMES)}</b>\n"
+            f"🚀 Активных лобби Краша: <b>{len(CRASH_LOBBIES)}</b>"
+            f"</blockquote>",
+            reply_markup=back_kb,
+            parse_mode="HTML",
         )
     elif action == "rules":
         ADMIN_WAIT_RULES.add(uid)
         await c.answer()
+        back_kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="❌ Отмена / Назад", callback_data="adm|home|0")]
+        ])
         await c.message.edit_text(
-            "📝 Отправь следующим сообщением новый текст правил/меню.\n\n"
-            "• Чтобы вернуть стандартный текст — отправь слово `сброс`\n"
-            "• Чтобы отменить — отправь `отмена`",
-            parse_mode="Markdown",
+            "📝 <b>РЕДАКТОР ПРАВИЛ И МЕНЮ</b>\n"
+            "<blockquote>"
+            "Отправь следующим сообщением новый текст для команды <code>/start</code> и <code>меню</code> (поддерживается HTML-разметка).\n\n"
+            "• Напиши <code>сброс</code> — вернуть стандартное меню\n"
+            "• Напиши <code>отмена</code> — выйти без изменений"
+            "</blockquote>",
+            reply_markup=back_kb,
+            parse_mode="HTML",
         )
+
+# ------------------- АДМИН-ПАНЕЛЬ (Часть 2.1) -------------------
 @dp.callback_query(F.data.startswith("eco|"))
 async def cb_eco_menu(c: CallbackQuery):
     uid = c.from_user.id
@@ -1192,7 +1259,7 @@ async def cb_eco_menu(c: CallbackQuery):
     if action == "back":
         ECO_STATE.pop(uid, None)
         return await c.message.edit_text(
-            f"👑 <b>Панель создателя</b> (твоя удача: 🍀 {fmt_luck(get_luck(c.message.chat.id, uid))})",
+            render_admin_home(c.message.chat.id, uid),
             reply_markup=admin_inline_kb(),
             parse_mode="HTML",
         )
@@ -1237,7 +1304,8 @@ async def cb_eco_menu(c: CallbackQuery):
             "<i>Для отмены напиши <code>отмена</code>.</i>",
             parse_mode="HTML",
         )
-@dp.message(lambda m: m.from_user and m.from_user.id in ECO_STATE and m.text)
+
+@dp.message(lambda m: m.from_user and m.from_user.id in ECO_STATE and m.text and not is_bot_command(m.text))
 async def cmd_eco_input(m: Message):
     uid = m.from_user.id
     if not is_admin(uid):
@@ -1291,7 +1359,6 @@ async def cmd_eco_input(m: Message):
             reply_markup=eco_panel_kb(uid),
             parse_mode="HTML",
         )
-
     if step == "wipe_threshold":
         threshold = parse_human_amount(txt)
         if threshold is None:
@@ -1429,120 +1496,6 @@ async def cmd_eco_input(m: Message):
             reply_markup=eco_panel_kb(uid),
             parse_mode="HTML",
         )
-@dp.message(F.text.regexp(r"(?i)^удача\s+(?:(\S+)\s+)?(\d+(?:\.\d+)?)$"))
-async def cmd_admin_luck(m: Message):
-    if not is_admin(m.from_user.id):
-        return
-    parts = m.text.split()
-    mult = float(parts[-1])
-
-    if m.reply_to_message and not m.reply_to_message.from_user.is_bot:
-        target = m.reply_to_message.from_user
-        set_luck(m.chat.id, target.id, mult)
-        return await m.answer(f"👑 Игроку {html.escape(target.first_name or 'Игрок')} установлена удача 🍀 {fmt_luck(mult)}!", parse_mode="HTML")
-
-    if len(parts) == 3:
-        who = parts[1]
-        target_id = await resolve_target_uid(m.chat.id, who)
-        if not target_id:
-            return await m.answer("❌ Не удалось найти игрока по @username или ID.")
-        set_luck(m.chat.id, target_id, mult)
-        return await m.answer(f"👑 Игроку <b>{html.escape(who)}</b> (<code>{target_id}</code>) установлена удача 🍀 {fmt_luck(mult)}!", parse_mode="HTML")
-
-    set_luck(m.chat.id, m.from_user.id, mult)
-    await m.answer(f"👑 Тебе установлена удача 🍀 {fmt_luck(mult)}!")
-
-@dp.message(F.text.regexp(r"(?i)^себе\s+(\d+)$"))
-async def cmd_admin_self(m: Message):
-    if not is_admin(m.from_user.id):
-        return
-    amount = int(m.text.split()[1])
-    new_bal = row(m.chat.id, m.from_user.id)[0] + amount
-    setbal(m.chat.id, m.from_user.id, new_bal)
-    await m.answer(f"👑 Начислено себе +{fmt_num(amount)} 💵. Баланс: {fmt_num(new_bal)} 💵.")
-
-@dp.message(F.text.regexp(r"(?i)^(выдать|забрать)\s+(?:(\S+)\s+)?(\d+)$"))
-async def cmd_admin_give_take(m: Message):
-    if not is_admin(m.from_user.id):
-        return
-    parts = m.text.split()
-    action = parts[0].lower()
-    amount = int(parts[-1])
-
-    target_id = None
-    target_label = ""
-
-    if m.reply_to_message and not m.reply_to_message.from_user.is_bot:
-        target = m.reply_to_message.from_user
-        target_id = target.id
-        target_label = html.escape(target.first_name or "Игрок")
-    elif len(parts) == 3:
-        who = parts[1]
-        target_id = await resolve_target_uid(m.chat.id, who)
-        if not target_id:
-            return await m.answer(
-                "❌ Игрок не найден в базе. Укажи его цифровой ID (например: <code>забрать 123456789 50000</code>).",
-                parse_mode="HTML",
-            )
-        target_label = html.escape(who)
-    else:
-        return await m.answer(
-            "❌ Укажи игрока: ответом на сообщение, по @username или по ID.\n"
-            "Пример в ЛС: <code>забрать @username 50000</code> или <code>забрать 123456789 50000</code>",
-            parse_mode="HTML",
-        )
-
-    cur_bal = row(m.chat.id, target_id)[0]
-
-    if action == "выдать":
-        new_bal = cur_bal + amount
-        setbal(m.chat.id, target_id, new_bal)
-        await m.answer(
-            f"👑 Игроку <b>{target_label}</b> (<code>{target_id}</code>) выдано <b>+{fmt_num(amount)} 💵</b>!\n"
-            f"💰 Новый баланс: <b>{fmt_num(new_bal)} 💵</b>",
-            parse_mode="HTML",
-        )
-    else:
-        new_bal = max(0, cur_bal - amount)
-        setbal(m.chat.id, target_id, new_bal)
-        await m.answer(
-            f"👑 У игрока <b>{target_label}</b> (<code>{target_id}</code>) забрано <b>-{fmt_num(amount)} 💵</b>!\n"
-            f"💰 Новый баланс: <b>{fmt_num(new_bal)} 💵</b>",
-            parse_mode="HTML",
-        )
-
-@dp.message(F.text.regexp(r"(?i)^(безлимит|вернутьлимит|сброслимит)(?:\s+(\S+))?$"))
-async def cmd_admin_limits(m: Message):
-    if not is_admin(m.from_user.id):
-        return
-    parts = m.text.split()
-    cmd = parts[0].lower()
-
-    target_id = None
-    target_label = ""
-
-    if m.reply_to_message and not m.reply_to_message.from_user.is_bot:
-        target = m.reply_to_message.from_user
-        target_id = target.id
-        target_label = html.escape(target.first_name or "Игрок")
-    elif len(parts) == 2:
-        who = parts[1]
-        target_id = await resolve_target_uid(m.chat.id, who)
-        if not target_id:
-            return await m.answer("❌ Игрок не найден в базе. Укажи @username или цифровой ID.")
-        target_label = html.escape(who)
-    else:
-        return await m.answer("❌ Ответь (Reply) на сообщение игрока или укажи @username / ID.")
-
-    if cmd == "безлимит":
-        set_unlimited(m.chat.id, target_id, 1)
-        await m.answer(f"👑 Игроку <b>{target_label}</b> (<code>{target_id}</code>) включён безлимит на переводы!", parse_mode="HTML")
-    elif cmd == "вернутьлимит":
-        set_unlimited(m.chat.id, target_id, 0)
-        await m.answer(f"👑 Игроку <b>{target_label}</b> (<code>{target_id}</code>) возвращён стандартный лимит!", parse_mode="HTML")
-    elif cmd == "сброслимит":
-        reset_daily_sent(m.chat.id, target_id)
-        await m.answer(f"👑 Игроку <b>{target_label}</b> (<code>{target_id}</code>) сброшен потраченный за сегодня лимит!", parse_mode="HTML")
 
 # ------------------- МАГАЗИН (Часть 1: Меню и навигация) -------------------
 def shop_main_kb(uid: int) -> InlineKeyboardMarkup:
