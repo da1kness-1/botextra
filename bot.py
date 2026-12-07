@@ -143,8 +143,10 @@ db.execute(
     uid BIGINT PRIMARY KEY,
     referrer_id BIGINT,
     joined_at DOUBLE PRECISION,
-    rewarded INTEGER DEFAULT 0)"""
+    rewarded INTEGER DEFAULT 0,
+    games_played INTEGER DEFAULT 0)"""
 )
+db.execute("ALTER TABLE referrals ADD COLUMN IF NOT EXISTS games_played INTEGER DEFAULT 0")
 
 GLOBAL_CHAT = 0
 MAX_PLAYER_LUCK = 10.0
@@ -152,7 +154,8 @@ LUCK_STEP = 0.2
 LUCK_BASE_PRICE = 50_000
 PRESTIGE_PRICE = 2 * (10**12)  # Стартовая цена 1-го перерождения: 2 T (далее x2)
 REF_BASE_REWARD = 50_000        # Награда за 1-го друга (дальше +50 000 за каждого)
-REF_MIN_SECONDS = 900           # 15 минут (900 сек.) активности друга
+REF_MIN_SECONDS = 900           # 15 минут (900 сек.) с момента входа друга
+REF_MIN_GAMES = 3               # Минимум 3 ставки/игры, чтобы друг засчитался
 
 # Цветовая редкость:
 # 🟦 Базовый (синий) | 🟩 Редкий (зелёный) | 🟪 Эпический (фиолетовый) | 🟥 Мифический (красный) | 🟨 Золотой (жёлтый)
@@ -444,21 +447,27 @@ def register_referral(uid: int, referrer_id: int) -> bool:
     if exists_user or exists_ref:
         return False
     db.execute(
-        "INSERT INTO referrals (uid, referrer_id, joined_at, rewarded) VALUES (%s, %s, %s, 0)",
+        "INSERT INTO referrals (uid, referrer_id, joined_at, rewarded, games_played) VALUES (%s, %s, %s, 0, 0)",
         (uid, referrer_id, time.time()),
     )
     return True
 
+def add_ref_game(uid: int):
+    db.execute(
+        "UPDATE referrals SET games_played = COALESCE(games_played, 0) + 1 WHERE uid=? AND rewarded=0",
+        (uid,),
+    )
+
 async def check_and_reward_referral(uid: int):
     r = db.execute(
-        "SELECT referrer_id, joined_at, rewarded FROM referrals WHERE uid=?",
+        "SELECT referrer_id, joined_at, rewarded, COALESCE(games_played, 0) FROM referrals WHERE uid=?",
         (uid,),
     ).fetchone()
     if not r or int(r[2]) == 1:
         return
 
-    referrer_id, joined_at = int(r[0]), float(r[1])
-    if time.time() - joined_at < REF_MIN_SECONDS:
+    referrer_id, joined_at, games_played = int(r[0]), float(r[1]), int(r[3])
+    if time.time() - joined_at < REF_MIN_SECONDS or games_played < REF_MIN_GAMES:
         return
 
     if not await is_subscribed(uid):
@@ -567,7 +576,7 @@ MENU = (
     "💼 <b>Профиль и экономика</b>\n"
     "<blockquote>"
     "💵 <code>б</code> / <code>баланс</code> — профиль и лимит\n"
-    "🎁 <code>бонус</code> — ежедневная награда (до 1 000 000 💵)\n"
+    "🎁 <code>бонус</code> — ежедневная награда (до 50 000 💵 + бонус престижа)\n"
     "🤝 <code>друзья</code> / <code>реф</code> — пригласить друга (+50 000 💵 за каждого)\n"
     "🍀 <code>удача</code> — прокачка шанса победы (до +4%)\n"
     "🛒 <code>магазин</code> — кейсы, звания, лимит и перерождение\n"
@@ -716,6 +725,7 @@ def spend(m: Message, bet: int) -> bool:
     if bal < bet:
         return False
     setbal(m.chat.id, m.from_user.id, bal - bet)
+    add_ref_game(m.from_user.id)
     return True
 
 # ------------------- общие (Часть 2: Меню, баланс, бонус, удача и переводы) -------------------
@@ -982,6 +992,12 @@ class SubMiddleware(BaseMiddleware):
             return await handler(event, data)
 
         track_user_info(user)
+
+        # Регистрируем реферала сразу при переходе по ссылке, даже если он ещё не подписан на канал
+        if isinstance(event, Message) and event.text and event.text.startswith("/start "):
+            arg = event.text.split(maxsplit=1)[1].strip()
+            if arg.startswith("ref_") and arg[4:].isdigit():
+                register_referral(user.id, int(arg[4:]))
 
         if isinstance(event, CallbackQuery) and event.data == "check_sub":
             return await handler(event, data)
