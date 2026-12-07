@@ -2135,8 +2135,9 @@ def mines_kb(gid, g):
 
 def render_mines(g: dict) -> str:
     potential = calc_win(g["bet"], g["mult"])
+    uname = html.escape(g.get("name", "Игрок"))
     return (
-        f"💣 <b>MINES · ПОЛЕ 5×5 ({g['mines']} мин)</b>\n"
+        f"💣 <b>MINES · {uname} · ПОЛЕ 5×5 ({g['mines']} мин)</b>\n"
         f"<blockquote>"
         f"💵 Ставка: <b>{fmt_num(g['bet'])} 💵</b>\n"
         f"💎 Открыто клеток: <b>{len(g['opened'])} / {25 - g['mines']}</b>\n"
@@ -2158,6 +2159,7 @@ async def cmd_mines(m: Message):
         board = [-1] * mines + [0] * (25 - mines)
         random.shuffle(board)
         gid = new_game(m.chat.id, m.from_user.id, "mines", bet,
+                       name=m.from_user.first_name or "Игрок",
                        board=board, opened=set(), mult=1.0, mines=mines, locked=False)
         g = GAMES[gid]
         spend(m, bet)
@@ -2178,6 +2180,7 @@ async def cb_mines(c: CallbackQuery):
     if idx in g["opened"]:
         return await c.answer("Эта клетка уже открыта.")
 
+    uname = html.escape(g.get("name", "Игрок"))
     g["locked"] = True
     try:
         if g["board"][idx] == -1 and lucky_roll(g["chat"], g["uid"], False):
@@ -2193,7 +2196,7 @@ async def cb_mines(c: CallbackQuery):
             lose(g)
             await c.answer("💣 Ой-ой...")
             try:
-                await c.message.edit_text("💣 <b>Фитиль горит... 3... 2... 1...</b>", parse_mode="HTML")
+                await c.message.edit_text(f"💣 <b>{uname} · Фитиль горит... 3... 2... 1...</b>", parse_mode="HTML")
             except Exception:
                 pass
             boom_msg = await c.message.answer("💥")
@@ -2219,7 +2222,7 @@ async def cb_mines(c: CallbackQuery):
                 grid.append(row_str)
 
             return await c.message.edit_text(
-                f"💥 <b>MINES · ПОДРЫВ НА МИНЕ!</b>\n"
+                f"💥 <b>MINES · {uname} · ПОДРЫВ НА МИНЕ!</b>\n"
                 f"<blockquote>"
                 + "\n".join(grid)
                 + f"\n\n💣 Мин на поле: <b>{g['mines']}</b>\n"
@@ -2233,7 +2236,7 @@ async def cb_mines(c: CallbackQuery):
             GAMES.pop(gid, None)
             amount = win(g, g["mult"])
             return await c.message.edit_text(
-                f"🎉 <b>MINES · ВСЕ КЛЕТКИ ЧИСТЫЕ!</b>\n"
+                f"🎉 <b>MINES · {uname} · ВСЕ КЛЕТКИ ЧИСТЫЕ!</b>\n"
                 f"<blockquote>"
                 f"💣 Мин на поле: <b>{g['mines']}</b> · Множитель: <code>x{g['mult']:.2f}</code>\n"
                 f"🏆 Выигрыш: <b>{win_text(g['chat'], g['uid'], amount)}</b>"
@@ -2265,9 +2268,10 @@ async def cb_mines_cash(c: CallbackQuery):
     if not g:
         return await c.answer("Выигрыш уже забран!", show_alert=True)
 
+    uname = html.escape(g.get("name", "Игрок"))
     amount = win(g, g["mult"])
     await c.message.edit_text(
-        f"💰 <b>MINES · ВЫИГРЫШ ЗАБРАН!</b>\n"
+        f"💰 <b>MINES · {uname} · ВЫИГРЫШ ЗАБРАН!</b>\n"
         f"<blockquote>"
         f"💣 Мин: <b>{g['mines']}</b> · Открыто: <b>{len(g['opened'])}</b>\n"
         f"📈 Финальный множитель: <code>x{g['mult']:.2f}</code>\n"
@@ -2497,13 +2501,14 @@ def card_kb(gid):
 
 def format_table(g, reveal_dealer: bool = False) -> str:
     potential = calc_win(g["bet"], 4.0)
+    uname = html.escape(g.get("name", "Игрок"))
     dealer_view = (
         cards_str(g["dealer"])
         if reveal_dealer
         else f"<code>[{g['dealer'][0]}]</code>  <code>[❓]</code>  ➔  <b>{card_value(g['dealer'][0])}+ очков</b>"
     )
     return (
-        f"🂡 <b>БЛЭКДЖЕК · 21</b>\n"
+        f"🂡 <b>БЛЭКДЖЕК · 21 · {uname}</b>\n"
         f"<blockquote>"
         f"👤 Твои карты:\n{cards_str(g['player'])}\n\n"
         f"🎩 Карты дилера:\n{dealer_view}\n\n"
@@ -2580,6 +2585,7 @@ async def cmd_cards(m: Message):
 
         dealer = [deck.pop()]
         gid = new_game(m.chat.id, m.from_user.id, "cards", bet,
+                       name=m.from_user.first_name or "Игрок",
                        deck=deck, player=player, dealer=dealer, mode=mode, outcome=outcome, locked=False)
         g = GAMES[gid]
         spend(m, bet)
@@ -2735,6 +2741,7 @@ async def cmd_cube(m: Message):
             return
         spend(m, bet)
 
+    uname = html.escape(m.from_user.first_name or "Игрок")
     dice_msg = await m.answer_dice(emoji="🎲")
     dice = dice_msg.dice.value  # от 1 до 6
     await asyncio.sleep(2.5)
@@ -2746,7 +2753,7 @@ async def cmd_cube(m: Message):
     g = {"bet": bet, "chat": m.chat.id, "uid": m.from_user.id}
     if won:
         amount = win(g, 6.0)
-        await m.reply(f"🎲 Выпало {dice}! Угадал! Забрал {win_text(g['chat'], g['uid'], amount)}")
+        await m.reply(f"🎲 <b>{uname}</b>: Выпало {dice}! Угадал! Забрал {win_text(g['chat'], g['uid'], amount)}", parse_mode="HTML")
     else:
         lose(g)
         status_msg = await m.reply("❌")
@@ -2756,7 +2763,7 @@ async def cmd_cube(m: Message):
             await cross_msg.delete()
         except Exception:
             pass
-        await status_msg.edit_text(f"🎲 Выпало {dice}. Не угадал!\n❌ Ставка {fmt_num(bet)} 💵 сгорела.")
+        await status_msg.edit_text(f"🎲 <b>{uname}</b>: Выпало {dice}. Не угадал!\n❌ Ставка {fmt_num(bet)} 💵 сгорела.", parse_mode="HTML")
 
 @dp.message(F.text.regexp(r"(?i)^куб\s+(\d+)\s+(больше|меньше)\s+(\d+)$"))
 async def cmd_cube_big(m: Message):
@@ -2774,6 +2781,7 @@ async def cmd_cube_big(m: Message):
             return
         spend(m, bet)
 
+    uname = html.escape(m.from_user.first_name or "Игрок")
     dice_msg = await m.answer_dice(emoji="🎲")
     dice = dice_msg.dice.value
     await asyncio.sleep(2.5)
@@ -2784,14 +2792,16 @@ async def cmd_cube_big(m: Message):
         pool = [i for i in range(1, 7) if (i > n if side == "больше" else i < n)]
         dice = random.choice(pool)
 
-    # Считаем честный множитель в зависимости от шанса
     win_count = (6 - n) if side == "больше" else (n - 1)
-    mult = round(6.0 / win_count, 2)
+    if win_count == 5:
+        mult = 1.1  # При "больше 1" или "меньше 6" множитель x1.1
+    else:
+        mult = round(6.0 / win_count, 2)
 
     g = {"bet": bet, "chat": m.chat.id, "uid": m.from_user.id}
     if won:
         amount = win(g, mult)
-        await m.reply(f"🎲 Выпало {dice}! Угадал! Забрал {win_text(g['chat'], g['uid'], amount)}")
+        await m.reply(f"🎲 <b>{uname}</b>: Выпало {dice}! Угадал (x{mult:g})! Забрал {win_text(g['chat'], g['uid'], amount)}", parse_mode="HTML")
     else:
         lose(g)
         status_msg = await m.reply("❌")
@@ -2801,7 +2811,7 @@ async def cmd_cube_big(m: Message):
             await cross_msg.delete()
         except Exception:
             pass
-        await status_msg.edit_text(f"🎲 Выпало {dice}. Не угадал!\n❌ Ставка {fmt_num(bet)} 💵 сгорела.")
+        await status_msg.edit_text(f"🎲 <b>{uname}</b>: Выпало {dice}. Не угадал!\n❌ Ставка {fmt_num(bet)} 💵 сгорела.", parse_mode="HTML")
 
 # ---------------- РУЛЕТКА ----------------
 @dp.message(F.text.lower() == "лог")
@@ -2859,6 +2869,7 @@ async def cmd_roul(m: Message):
             return
         spend(m, bet)
 
+    uname = html.escape(m.from_user.first_name or "Игрок")
     landed = random.randint(0, 36)
     if bet_type == "red":
         base_won = landed != 0 and landed % 2 == 1
@@ -2891,7 +2902,7 @@ async def cmd_roul(m: Message):
     if won:
         amount = win(g, mult)
         await m.answer(
-            f"🎡 <b>ROULETTE · ПОБЕДА!</b>\n"
+            f"🎡 <b>ROULETTE · {uname} · ПОБЕДА!</b>\n"
             f"<blockquote>"
             f"🎯 Ставка: <b>{fmt_num(bet)} 💵</b> на {bet_label}\n"
             f"🎲 Выпало: {color_icon} <b>{landed}</b> ({color_text})\n"
@@ -2909,7 +2920,7 @@ async def cmd_roul(m: Message):
         except Exception:
             pass
         await status_msg.edit_text(
-            f"🎡 <b>ROULETTE · ПРОИГРЫШ</b>\n"
+            f"🎡 <b>ROULETTE · {uname} · ПРОИГРЫШ</b>\n"
             f"<blockquote>"
             f"🎯 Ставка: <b>{fmt_num(bet)} 💵</b> на {bet_label}\n"
             f"🎲 Выпало: {color_icon} <b>{landed}</b> ({color_text})\n"
@@ -2941,6 +2952,7 @@ async def cmd_casino(m: Message):
         bal_before = row(m.chat.id, m.from_user.id)[0]
         spend(m, bet)
 
+    uname = html.escape(m.from_user.first_name or "Игрок")
     msg = await m.answer_dice(emoji="🎰")
     val = msg.dice.value  # от 1 до 64
     mult = casino_mult(val, bal_before)
@@ -2956,10 +2968,10 @@ async def cmd_casino(m: Message):
             label = f"🎉 Три одинаковых (x{mult:g})!"
         else:
             label = f"✨ Два одинаковых (x{mult:g})!"
-        await m.reply(f"{label}\nЗабрал {win_text(g['chat'], g['uid'], amount)}")
+        await m.reply(f"🎰 <b>{uname}</b> — {label}\nЗабрал {win_text(g['chat'], g['uid'], amount)}", parse_mode="HTML")
     else:
         lose(g)
-        await m.reply("💥 Символы не сыграли. Ставка сгорела.")
+        await m.reply(f"💥 <b>{uname}</b> — Символы не сыграли. Ставка сгорела.", parse_mode="HTML")
 
 # ------------------- КРАШ МУЛЬТИПЛЕЕР (🚀) - Часть 1 -------------------
 CRASH_LOBBIES: dict[int, dict] = {}  # chat_id -> активный раунд в чате
