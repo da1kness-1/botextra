@@ -603,14 +603,14 @@ def cleanup_old_games():
     for gid in expired:
         GAMES.pop(gid, None)
 
-def new_game(chat, uid, kind, bet, uname: str = "Игрок", **extra):
+def new_game(chat, uid, kind, bet, name: str = "Игрок", **extra):
     cleanup_old_games()
     gid = f"{uid}_{random.randint(1000,9999)}"
     luck = get_luck(chat, uid)
     GAMES[gid] = {
         "chat": chat,
         "uid": uid,
-        "uname": uname or "Игрок",
+        "name": name or "Игрок",
         "kind": kind,
         "bet": bet,
         "luck": luck,
@@ -750,7 +750,7 @@ async def cmd_start(m: Message):
 async def cmd_ref(m: Message):
     uid = m.from_user.id
     bot_info = await bot.get_me()
-    ref_link = f"https://t.me{bot_info.username}?start=ref_{uid}"
+    ref_link = f"https://t.me/{bot_info.username}?start=ref_{uid}"
 
     done_cnt = db.execute(
         "SELECT COUNT(*) FROM referrals WHERE referrer_id=? AND rewarded=1",
@@ -2327,14 +2327,15 @@ async def cmd_joker(m: Message):
         if not await check_bet(m, bet):
             return
         joker_row = random.randint(0, 2)
+        name = m.from_user.first_name or "Игрок"
         gid = new_game(m.chat.id, m.from_user.id, "joker", bet,
-                       level=1, mult=1.0, joker_row=joker_row, locked=False)
+                       name=name, level=1, mult=1.0, joker_row=joker_row, locked=False)
         g = GAMES[gid]
         spend(m, bet)
 
     potential = calc_win(bet, 1.0)
     await m.answer(
-        f"🃏 <b>JOKER · УРОВЕНЬ 1 / {MAX_JOKER_LEVEL}</b>\n"
+        f"🃏 <b>JOKER · {html.escape(name)} · УРОВЕНЬ 1 / {MAX_JOKER_LEVEL}</b>\n"
         f"<blockquote>"
         f"💵 Ставка: <b>{fmt_num(bet)} 💵</b>\n"
         f"📈 Множитель: <code>x1.00</code> · Приз: <b>{fmt_num(potential)} 💵</b>\n"
@@ -2356,6 +2357,7 @@ async def cb_joker(c: CallbackQuery):
     if g.get("locked"):
         return await c.answer("Подожди, ход обрабатывается ⏳")
 
+    name = html.escape(g.get("name", "Игрок"))
     g["locked"] = True
     try:
         guessed = (r == g["joker_row"])
@@ -2389,7 +2391,7 @@ async def cb_joker(c: CallbackQuery):
                 cards_line.append(f"[{idx_col + 1}: {mark}{hit}]")
 
             return await c.message.edit_text(
-                f"💀 <b>JOKER · ПОПАЛСЯ ЧЕРЕП (Уровень {g['level']})!</b>\n"
+                f"💀 <b>JOKER · {name} · ПОПАЛСЯ ЧЕРЕП (Уровень {g['level']})!</b>\n"
                 f"<blockquote>"
                 f"Расклад: <b>{'  '.join(cards_line)}</b>\n\n"
                 f"❌ Ставка <b>{fmt_num(g['bet'])} 💵</b> сгорела."
@@ -2404,7 +2406,7 @@ async def cb_joker(c: CallbackQuery):
             amount = win(g, g["mult"])
             await c.answer(f"🔥 МАКСИМУМ x{g['mult']:.0f}!", show_alert=True)
             return await c.message.edit_text(
-                f"🏆 <b>JOKER · ПРОЙДЕНЫ ВСЕ {MAX_JOKER_LEVEL} УРОВНЕЙ!</b>\n"
+                f"🏆 <b>JOKER · {name} · ПРОЙДЕНЫ ВСЕ {MAX_JOKER_LEVEL} УРОВНЕЙ!</b>\n"
                 f"<blockquote>"
                 f"📈 Максимальный множитель: <code>x{g['mult']:.2f}</code>\n"
                 f"💵 Забрал: <b>{win_text(g['chat'], g['uid'], amount)}</b>"
@@ -2417,7 +2419,7 @@ async def cb_joker(c: CallbackQuery):
 
         potential = calc_win(g["bet"], g["mult"])
         await c.message.edit_text(
-            f"🃏 <b>JOKER · УРОВЕНЬ {g['level']} / {MAX_JOKER_LEVEL} (ДЖОКЕР НАЙДЕН!)</b>\n"
+            f"🃏 <b>JOKER · {name} · УРОВЕНЬ {g['level']} / {MAX_JOKER_LEVEL} (ДЖОКЕР НАЙДЕН!)</b>\n"
             f"<blockquote>"
             f"💵 Ставка: <b>{fmt_num(g['bet'])} 💵</b>\n"
             f"📈 Множитель: <code>x{g['mult']:.2f}</code> · Приз: <b>{fmt_num(potential)} 💵</b>\n"
@@ -2448,9 +2450,10 @@ async def cb_joker_cash(c: CallbackQuery):
     if not g:
         return await c.answer("Выигрыш уже забран!", show_alert=True)
 
+    name = html.escape(g.get("name", "Игрок"))
     amount = win(g, g["mult"])
     await c.message.edit_text(
-        f"💰 <b>JOKER · ВЫИГРЫШ ЗАБРАН!</b>\n"
+        f"💰 <b>JOKER · {name} · ВЫИГРЫШ ЗАБРАН!</b>\n"
         f"<blockquote>"
         f"🏆 Пройдено уровней: <b>{g['level'] - 1}</b>\n"
         f"📈 Финальный множитель: <code>x{g['mult']:.2f}</code>\n"
