@@ -704,20 +704,22 @@ def spend(m: Message, bet: int) -> bool:
 # ------------------- общие (Часть 2: Меню, баланс, бонус, удача и переводы) -------------------
 @dp.message(Command("start", "help"))
 @dp.message(F.text.lower().in_({"меню", "📋 меню", "помощь", "правила"}))
-async def cmd_start(m: Message):
+async def cmd_start(m: Message, is_new_ref: bool = False):
     uid = m.from_user.id
     text = (m.text or "").strip()
 
-    if text.startswith("/start "):
+    if not is_new_ref and text.startswith("/start "):
         arg = text.split(maxsplit=1)[1].strip()
         if arg.startswith("ref_") and arg[4:].isdigit():
             ref_id = int(arg[4:])
-            if register_referral(uid, ref_id):
-                await m.answer(
-                    "🤝 <b>Ты перешёл по приглашению друга!</b>\n"
-                    "Поиграй в боте хотя бы <b>15 минут</b>, чтобы твой друг получил награду.",
-                    parse_mode="HTML",
-                )
+            is_new_ref = register_referral(uid, ref_id)
+
+    if is_new_ref:
+        await m.answer(
+            "🤝 <b>Ты перешёл по приглашению друга!</b>\n"
+            "Поиграй в боте хотя бы <b>15 минут</b> (сделай минимум 3 ставки), чтобы твой друг получил награду.",
+            parse_mode="HTML",
+        )
 
     track_chat_user(m.chat.id, uid)
     if m.chat.type == "private":
@@ -731,7 +733,7 @@ async def cmd_start(m: Message):
 async def cmd_ref(m: Message):
     uid = m.from_user.id
     bot_info = await bot.get_me()
-    ref_link = f"https://t.me/{bot_info.username}?start=ref_{uid}"
+    ref_link = f"https://t.me{bot_info.username}?start=ref_{uid}"
 
     done_cnt = db.execute(
         "SELECT COUNT(*) FROM referrals WHERE referrer_id=? AND rewarded=1",
@@ -788,134 +790,18 @@ async def cmd_balance(m: Message):
 @dp.message(Command("bonus"))
 @dp.message(F.text.lower().in_({"бонус", "🎁 бонус"}))
 async def cmd_bonus(m: Message):
-    amount = claim_bonus(m.chat.id, m.from_user.id)
-    if amount is None:
-        return await m.answer("⏳ Ты уже забирал ежедневный бонус сегодня! Возвращайся завтра.")
-    new_bal = row(m.chat.id, m.from_user.id)[0]
+    uid = m.from_user.id
+    async with get_user_lock(uid):
+        amount = claim_bonus(m.chat.id, uid)
+        if amount is None:
+            return await m.answer("⏳ Ты уже забирал ежедневный бонус сегодня! Возвращайся завтра.")
+        new_bal = row(m.chat.id, uid)[0]
+
     await m.answer(
         f"🎁 <b>ЕЖЕДНЕВНЫЙ БОНУС ПОЛУЧЕН!</b>\n"
         f"<blockquote>"
         f"💵 Начислено: <b>+{fmt_num(amount)} 💵</b>\n"
         f"💰 Твой баланс: <b>{fmt_num(new_bal)} 💵</b>"
-        f"</blockquote>",
-        parse_mode="HTML",
-    )
-
-def luck_kb(uid: int, price: int | None) -> InlineKeyboardMarkup | None:
-    if price is None:
-        return None
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=f"🍀 Улучшить удачу ({fmt_num(price)} 💵)", callback_data=f"lckup|{uid}")]
-    ])
-
-def render_luck_text(chat: int, uid: int) -> tuple[str, InlineKeyboardMarkup | None]:
-    bal = row(chat, uid)[0]
-    cur_luck = get_luck(chat, uid)
-    next_luck, price = get_luck_upgrade_info(cur_luck)
-    if next_luck is None:
-        text = (
-            f"🍀 <b>УДАЧА · МАКСИМУМ</b>\n"
-            f"<blockquote>"
-            f"✨ Текущий бонус: <b>{fmt_luck(cur_luck)} к шансу победы</b>\n"
-            f"🏆 Достигнут максимальный уровень удачи для игрока!"
-            f"</blockquote>"
-        )
-        return text, None
-
-    text = (
-        f"🍀 <b>ПРОКАЧКА УДАЧИ</b>\n"
-        f"<blockquote>"
-        f"✨ Текущая удача: <b>{fmt_luck(cur_luck)} к шансу победы</b>\n"
-        f"⬆️ Следующий уровень: <b>{fmt_luck(next_luck)} к шансу победы</b>\n"
-        f"🏷 Стоимость улучшения: <b>{fmt_num(price)} 💵</b>\n"
-        f"💡 <i>Удача увеличивает вероятность победы в играх!</i>"
-        f"</blockquote>\n"
-        f"💵 Твой баланс: <b>{fmt_num(bal)} 💵</b>"
-    )
-    return text, luck_kb(uid, price)
-
-@dp.message(F.text.lower().in_({"удача", "🍀 удача"}))
-async def cmd_luck(m: Message):
-    text, kb = render_luck_text(m.chat.id, m.from_user.id)
-    await m.answer(text, reply_markup=kb, parse_mode="HTML")
-
-@dp.callback_query(F.data.startswith("lckup|"))
-async def cb_luck_upgrade(c: CallbackQuery):
-    uid = int(c.data.split("|")[1])
-    if c.from_user.id != uid:
-        return await c.answer("Это не твоё меню ❌", show_alert=True)
-
-    async with get_user_lock(uid):
-        chat = c.message.chat.id
-        cur_luck = get_luck(chat, uid)
-        next_luck, price = get_luck_upgrade_info(cur_luck)
-        if next_luck is None:
-            return await c.answer("У тебя уже максимальная удача!", show_alert=True)
-
-        bal = row(chat, uid)[0]
-        if bal < price:
-            return await c.answer(f"Не хватает 💵! Нужно {fmt_num(price)}", show_alert=True)
-
-        setbal(chat, uid, bal - price)
-        set_luck(chat, uid, next_luck)
-        await c.answer(f"🍀 Удача улучшена до {fmt_luck(next_luck)}!", show_alert=True)
-
-        text, kb = render_luck_text(chat, uid)
-        try:
-            await c.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
-        except Exception:
-            pass
-
-@dp.message(F.text.regexp(r"(?i)^п\s*(\d+)$"))
-async def cmd_transfer(m: Message):
-    if not m.reply_to_message or m.reply_to_message.from_user.is_bot:
-        return await m.reply("❌ Чтобы перевести деньги, ответь (Reply) на сообщение игрока: <code>п 1000</code>", parse_mode="HTML")
-
-    sender = m.from_user
-    target = m.reply_to_message.from_user
-    if sender.id == target.id:
-        return await m.reply("❌ Нельзя переводить самому себе.")
-
-    amount = safe_parse_int(m.text, max_len=35)
-    if amount is None:
-        return await m.reply("❌ Слишком большое число.")
-    if amount <= 0:
-        return await m.reply("❌ Сумма перевода должна быть больше 0.")
-
-    if not is_admin(sender.id) and amount > MAX_TRANSFER_AMOUNT:
-        return await m.reply(
-            f"❌ Максимальная сумма одного перевода: <b>{fmt_num(MAX_TRANSFER_AMOUNT)} 💵</b>!",
-            parse_mode="HTML",
-        )
-
-    async with get_user_lock(sender.id):
-        chat = m.chat.id
-        bal = row(chat, sender.id)[0]
-        if bal < amount:
-            return await m.reply(f"❌ Не хватает 💵. Твой баланс: <b>{fmt_num(bal)} 💵</b>", parse_mode="HTML")
-
-        _, _, extra_lim = get_shop_profile(sender.id)
-        _, sent, unlimited = get_transfer_info(chat, sender.id)
-        total_lim = DAILY_TRANSFER_LIMIT + extra_lim
-
-        if not unlimited and (sent + 1) > total_lim:
-            return await m.reply(
-                f"❌ Превышен дневной лимит переводов ({total_lim} в день)!\n"
-                f"Доступно сегодня: <b>0 переводов</b> (расширить можно в <code>магазин</code>).",
-                parse_mode="HTML",
-            )
-
-        setbal(chat, sender.id, bal - amount)
-        setbal(chat, target.id, row(chat, target.id)[0] + amount)
-        if not unlimited:
-            add_transfer_sent(chat, sender.id, 1)
-
-    await m.reply(
-        f"💸 <b>ПЕРЕВОД ВЫПОЛНЕН</b>\n"
-        f"<blockquote>"
-        f"👤 От: <b>{html.escape(sender.first_name or 'Игрок')}</b>\n"
-        f"👤 Кому: <b>{html.escape(target.first_name or 'Игрок')}</b>\n"
-        f"💵 Сумма: <b>{fmt_num(amount)} 💵</b>"
         f"</blockquote>",
         parse_mode="HTML",
     )
@@ -964,11 +850,11 @@ class SubMiddleware(BaseMiddleware):
 
         track_user_info(user)
 
-        # Регистрируем реферала сразу при переходе по ссылке, даже если он ещё не подписан на канал
+        # Регистрируем реферала сразу при переходе по ссылке и передаём флаг в cmd_start
         if isinstance(event, Message) and event.text and event.text.startswith("/start "):
             arg = event.text.split(maxsplit=1)[1].strip()
             if arg.startswith("ref_") and arg[4:].isdigit():
-                register_referral(user.id, int(arg[4:]))
+                data["is_new_ref"] = register_referral(user.id, int(arg[4:]))
 
         if isinstance(event, CallbackQuery) and event.data == "check_sub":
             return await handler(event, data)
