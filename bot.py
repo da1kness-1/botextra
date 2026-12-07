@@ -138,11 +138,21 @@ db.execute("ALTER TABLE shop_profile ADD COLUMN IF NOT EXISTS prestige_bonus_lvl
 db.execute("ALTER TABLE shop_profile ADD COLUMN IF NOT EXISTS inv_titles TEXT DEFAULT ''")
 db.execute("ALTER TABLE shop_profile ADD COLUMN IF NOT EXISTS inv_ranks TEXT DEFAULT ''")
 
+db.execute(
+    """CREATE TABLE IF NOT EXISTS referrals(
+    uid BIGINT PRIMARY KEY,
+    referrer_id BIGINT,
+    joined_at DOUBLE PRECISION,
+    rewarded INTEGER DEFAULT 0)"""
+)
+
 GLOBAL_CHAT = 0
 MAX_PLAYER_LUCK = 10.0
 LUCK_STEP = 0.2
 LUCK_BASE_PRICE = 50_000
 PRESTIGE_PRICE = 2 * (10**12)  # Стартовая цена 1-го перерождения: 2 T (далее x2)
+REF_BASE_REWARD = 50_000        # Награда за 1-го друга (дальше +50 000 за каждого)
+REF_MIN_SECONDS = 900           # 15 минут (900 сек.) активности друга
 
 # Цветовая редкость:
 # 🟦 Базовый (синий) | 🟩 Редкий (зелёный) | 🟪 Эпический (фиолетовый) | 🟥 Мифический (красный) | 🟨 Золотой (жёлтый)
@@ -426,6 +436,63 @@ def claim_bonus(chat, uid):
     db.execute("INSERT OR REPLACE INTO users VALUES(?,?,?,?)", (GLOBAL_CHAT, uid, str(bal + amount), today))
     return amount
 
+def register_referral(uid: int, referrer_id: int) -> bool:
+    if uid == referrer_id:
+        return False
+    exists_user = db.execute("SELECT 1 FROM users WHERE uid=?", (uid,)).fetchone()
+    exists_ref = db.execute("SELECT 1 FROM referrals WHERE uid=?", (uid,)).fetchone()
+    if exists_user or exists_ref:
+        return False
+    db.execute(
+        "INSERT INTO referrals (uid, referrer_id, joined_at, rewarded) VALUES (%s, %s, %s, 0)",
+        (uid, referrer_id, time.time()),
+    )
+    return True
+
+async def check_and_reward_referral(uid: int):
+    r = db.execute(
+        "SELECT referrer_id, joined_at, rewarded FROM referrals WHERE uid=?",
+        (uid,),
+    ).fetchone()
+    if not r or int(r[2]) == 1:
+        return
+
+    referrer_id, joined_at = int(r[0]), float(r[1])
+    if time.time() - joined_at < REF_MIN_SECONDS:
+        return
+
+    if not await is_subscribed(uid):
+        return
+
+    async with get_user_lock(referrer_id):
+        check_again = db.execute("SELECT rewarded FROM referrals WHERE uid=?", (uid,)).fetchone()
+        if not check_again or int(check_again[0]) == 1:
+            return
+
+        db.execute("UPDATE referrals SET rewarded = 1 WHERE uid=?", (uid,))
+        cnt = db.execute(
+            "SELECT COUNT(*) FROM referrals WHERE referrer_id=? AND rewarded=1",
+            (referrer_id,),
+        ).fetchone()[0]
+
+        reward = int(cnt) * REF_BASE_REWARD
+        cur_bal = row(GLOBAL_CHAT, referrer_id)[0]
+        setbal(GLOBAL_CHAT, referrer_id, cur_bal + reward)
+
+    try:
+        await bot.send_message(
+            referrer_id,
+            f"🤝 <b>РЕФЕРАЛ ПОДТВЕРЖДЁН!</b>\n"
+            f"<blockquote>"
+            f"👤 Твой друг поиграл 15 минут в боте!\n"
+            f"👥 Всего активных друзей: <b>{cnt}</b>\n"
+            f"💵 Начислен бонус: <b>+{fmt_num(reward)} 💵</b>"
+            f"</blockquote>",
+            parse_mode="HTML",
+        )
+    except Exception:
+        pass
+
 # ------------------- быстрое меню на / -------------------
 
 async def setup_bot_commands():
@@ -434,6 +501,7 @@ async def setup_bot_commands():
         BotCommand(command="balance", description="💵 Проверить баланс, удачу и лимит"),
         BotCommand(command="shop", description="🛒 Магазин кейсов, титулов и перерождения"),
         BotCommand(command="inv", description="🎒 Инвентарь титулов и званий"),
+        BotCommand(command="ref", description="🤝 Пригласить друзей и получить бонус"),
         BotCommand(command="bonus", description="🎁 Забрать ежедневный бонус"),
         BotCommand(command="top", description="🏆 Топ богачей чата"),
         BotCommand(command="help", description="ℹ️ Правила и команды"),
@@ -459,8 +527,8 @@ def get_main_kb(uid: int, is_private: bool = True) -> ReplyKeyboardMarkup:
     rows = [
         [KeyboardButton(text="💵 Баланс"), KeyboardButton(text="🎁 Бонус")],
         [KeyboardButton(text="🍀 Удача"), KeyboardButton(text="🛒 Магазин")],
-        [KeyboardButton(text="🎒 Инвентарь"), KeyboardButton(text="🏆 Топ")],
-        [KeyboardButton(text="📋 Меню")],
+        [KeyboardButton(text="🎒 Инвентарь"), KeyboardButton(text="🤝 Друзья")],
+        [KeyboardButton(text="🏆 Топ"), KeyboardButton(text="📋 Меню")],
     ]
     if is_private and is_admin(uid):
         rows.append([KeyboardButton(text="👑 Админ")])
@@ -500,6 +568,7 @@ MENU = (
     "<blockquote>"
     "💵 <code>б</code> / <code>баланс</code> — профиль и лимит\n"
     "🎁 <code>бонус</code> — ежедневная награда (до 1 000 000 💵)\n"
+    "🤝 <code>друзья</code> / <code>реф</code> — пригласить друга (+50 000 💵 за каждого)\n"
     "🍀 <code>удача</code> — прокачка шанса победы (до +4%)\n"
     "🛒 <code>магазин</code> — кейсы, звания, лимит и перерождение\n"
     "🎒 <code>инвентарь</code> — коллекция твоих титулов и званий\n"
@@ -653,12 +722,56 @@ def spend(m: Message, bet: int) -> bool:
 @dp.message(Command("start", "help"))
 @dp.message(F.text.lower().in_({"меню", "📋 меню", "помощь", "правила"}))
 async def cmd_start(m: Message):
-    track_chat_user(m.chat.id, m.from_user.id)
+    uid = m.from_user.id
+    text = (m.text or "").strip()
+
+    if text.startswith("/start "):
+        arg = text.split(maxsplit=1)[1].strip()
+        if arg.startswith("ref_") and arg[4:].isdigit():
+            ref_id = int(arg[4:])
+            if register_referral(uid, ref_id):
+                await m.answer(
+                    "🤝 <b>Ты перешёл по приглашению друга!</b>\n"
+                    "Поиграй в боте хотя бы <b>15 минут</b>, чтобы твой друг получил награду.",
+                    parse_mode="HTML",
+                )
+
+    track_chat_user(m.chat.id, uid)
     if m.chat.type == "private":
-        kb = get_main_kb(m.from_user.id, is_private=True)
+        kb = get_main_kb(uid, is_private=True)
     else:
         kb = ReplyKeyboardRemove()
     await m.answer(get_setting("menu_text", MENU), reply_markup=kb, parse_mode="HTML")
+
+@dp.message(Command("ref"))
+@dp.message(F.text.lower().in_({"реф", "друзья", "🤝 друзья", "рефералы"}))
+async def cmd_ref(m: Message):
+    uid = m.from_user.id
+    bot_info = await bot.get_me()
+    ref_link = f"https://t.me{bot_info.username}?start=ref_{uid}"
+
+    done_cnt = db.execute(
+        "SELECT COUNT(*) FROM referrals WHERE referrer_id=? AND rewarded=1",
+        (uid,),
+    ).fetchone()[0]
+    wait_cnt = db.execute(
+        "SELECT COUNT(*) FROM referrals WHERE referrer_id=? AND rewarded=0",
+        (uid,),
+    ).fetchone()[0]
+
+    next_reward = (int(done_cnt) + 1) * REF_BASE_REWARD
+
+    await m.answer(
+        f"🤝 <b>РЕФЕРАЛЬНАЯ СИСТЕМА</b>\n"
+        f"<blockquote>"
+        f"👥 Подтверждённых друзей: <b>{done_cnt}</b>\n"
+        f"⏳ Ожидают (играют 15 мин.): <b>{wait_cnt}</b>\n"
+        f"🎁 Награда за следующего друга: <b>+{fmt_num(next_reward)} 💵</b>\n\n"
+        f"🔗 Твоя ссылка для приглашения:\n<code>{ref_link}</code>\n\n"
+        f"💡 <i>Друг должен перейти по ссылке в ЛС бота и проявить активность спустя 15 минут. За каждого нового друга награда растёт на +50 000 💵!</i>"
+        f"</blockquote>",
+        parse_mode="HTML",
+    )
 
 @dp.message(Command("balance"))
 @dp.message(F.text.lower().in_({"б", "баланс", "💵 баланс"}))
@@ -827,11 +940,11 @@ async def cmd_transfer(m: Message):
 # ------------------- ПРОВЕРКА ПОДПИСКИ -------------------
 BOT_TRIGGERS = (
     "/", "б", "баланс", "бонус", "удача", "магазин", "инвентарь", "инв",
-    "топ", "меню", "помощь", "правила",
+    "топ", "меню", "помощь", "правила", "реф", "друзья", "рефералы",
     "админ", "мины", "джокер", "21", "блэкджек", "бж", "куб", "рул", "лог",
     "казино", "краш", "ставка", "ст", "п ", "выдать", "забрать",
     "себе", "безлимит", "вернутьлимит", "сброслимит",
-    "💵", "🎁", "🍀", "🛒", "🎒", "🏆", "📋", "👑", "🌍",
+    "💵", "🎁", "🍀", "🛒", "🎒", "🏆", "📋", "👑", "🌍", "🤝",
 )
 
 def is_bot_command(text: str) -> bool:
@@ -890,6 +1003,7 @@ class SubMiddleware(BaseMiddleware):
                 await event.message.answer(text, reply_markup=sub_kb(), parse_mode="HTML")
             return
 
+        await check_and_reward_referral(user.id)
         return await handler(event, data)
 
 dp.message.middleware(SubMiddleware())
@@ -903,7 +1017,8 @@ async def cb_check_sub(c: CallbackQuery):
             await c.message.delete()
         except Exception:
             pass
-        await c.message.answer(get_setting("menu_text", MENU), parse_mode="HTML")
+        kb = get_main_kb(c.from_user.id, is_private=(c.message.chat.type == "private")) if c.message.chat.type == "private" else None
+        await c.message.answer(get_setting("menu_text", MENU), reply_markup=kb, parse_mode="HTML")
     else:
         await c.answer("❌ Ты ещё не подписался на канал! Подпишись и нажми снова.", show_alert=True)
 
