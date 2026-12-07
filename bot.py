@@ -603,13 +603,14 @@ def cleanup_old_games():
     for gid in expired:
         GAMES.pop(gid, None)
 
-def new_game(chat, uid, kind, bet, **extra):
+def new_game(chat, uid, kind, bet, uname: str = "Игрок", **extra):
     cleanup_old_games()
     gid = f"{uid}_{random.randint(1000,9999)}"
     luck = get_luck(chat, uid)
     GAMES[gid] = {
         "chat": chat,
         "uid": uid,
+        "uname": uname or "Игрок",
         "kind": kind,
         "bet": bet,
         "luck": luck,
@@ -642,21 +643,17 @@ def lucky_roll(chat, uid, base_win: bool) -> bool:
     diff = get_balance_difficulty(bal)
     p_lvl, _, p_luck_lvl, _ = get_prestige_info(uid)
 
-    # Текущий потолок игрока (цель перерождения): 0 ур. = 2 T, 1 ур. = 4 T, 2 ур. = 8 T...
     soft_cap = PRESTIGE_PRICE * (2 ** max(0, p_lvl))
-    progress = bal / soft_cap  # Процент пути к текущему перерождению (0.0 .. 1.05+)
-    shop_bonus = min(0.075, p_luck_lvl * 0.015)  # +1.5% за каждый уровень удачи перерождения
+    progress = bal / soft_cap
+    shop_bonus = min(0.075, p_luck_lvl * 0.015)
 
-    # 1. Если выпала победа
     if base_win:
         if is_admin(uid):
             return True
 
-        # До 70% пути к перерождению победу не режем
         if progress < 0.70:
             return True
 
-        # От 70% и выше — работает налог на крупный баланс (смягчается удачей перерождения)
         if bal >= soft_cap:
             hard_tax = max(0.22, 0.28 - shop_bonus)
             if random.random() < hard_tax:
@@ -671,22 +668,17 @@ def lucky_roll(chat, uid, base_win: bool) -> bool:
                 return False
         return True
 
-    # 2. Если выпал проигрыш (спасение от мины / докрутка в победу)
     luck = get_luck(chat, uid)
     bonus_pct = get_luck_bonus_pct(luck)
 
     if progress < 0.50:
-        # 0% – 50% пути: 25% базово + купленная удача + удача перерождения
         extra_win_chance = 0.25 + (bonus_pct / 100.0) + shop_bonus
     elif progress < 0.70:
-        # 50% – 70% пути: 15% базово + купленная удача + удача перерождения
         extra_win_chance = 0.15 + (bonus_pct / 100.0) + shop_bonus
     elif progress <= 1.05:
-        # 70% – 105% пути: 5% базово + удача (с учётом сложности баланса)
         scale = 0.85 if (p_lvl > 0 and bal >= PRESTIGE_PRICE) else max(0.5, diff + 0.3)
         extra_win_chance = 0.05 + ((bonus_pct / 100.0) * scale) + (shop_bonus * 0.5)
     else:
-        # Выше 105% пути: базового спасения нет, только удача с пониженным множителем
         if bonus_pct <= 0.0:
             return False
         extra_win_chance = (bonus_pct / 100.0) * 0.45
@@ -758,9 +750,7 @@ async def cmd_start(m: Message):
 async def cmd_ref(m: Message):
     uid = m.from_user.id
     bot_info = await bot.get_me()
-    ref_link = f"https://t.me/{bot_info.username}?start=ref_{uid}"
-
-
+    ref_link = f"https://t.me{bot_info.username}?start=ref_{uid}"
 
     done_cnt = db.execute(
         "SELECT COUNT(*) FROM referrals WHERE referrer_id=? AND rewarded=1",
