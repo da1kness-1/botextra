@@ -733,7 +733,7 @@ async def cmd_start(m: Message, is_new_ref: bool = False):
 async def cmd_ref(m: Message):
     uid = m.from_user.id
     bot_info = await bot.get_me()
-    ref_link = f"https://t.me/{bot_info.username}?start=ref_{uid}"
+    ref_link = f"https://t.me{bot_info.username}?start=ref_{uid}"
 
     done_cnt = db.execute(
         "SELECT COUNT(*) FROM referrals WHERE referrer_id=? AND rewarded=1",
@@ -775,6 +775,10 @@ async def cmd_balance(m: Message):
     prestige_line = f"⭐ Перерождение: <b>{p_lvl} ур.</b> (Очков престижа: <b>{p_pts} ⭐</b>)\n" if p_lvl > 0 else ""
     p_luck_str = f" (<b>+{p_luck_lvl * 1.5:g}%</b> от престижа)" if p_luck_lvl > 0 else ""
 
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="💰 Посмотреть полный баланс", callback_data=f"fbal|{uid}")]
+    ])
+
     await m.answer(
         f"💼 <b>ПРОФИЛЬ · {html.escape(m.from_user.first_name or 'Игрок')}</b>\n"
         f"<blockquote>"
@@ -784,8 +788,28 @@ async def cmd_balance(m: Message):
         f"🍀 Удача: <b>{fmt_luck(luck)}</b>{p_luck_str} <b>к шансу победы</b>\n"
         f"💸 Остаток лимита переводов: <b>{left_lim}</b>"
         f"</blockquote>",
+        reply_markup=kb,
         parse_mode="HTML",
     )
+
+@dp.callback_query(F.data.startswith("fbal|"))
+async def cb_full_balance(c: CallbackQuery):
+    uid = int(c.data.split("|")[1])
+    if c.from_user.id != uid:
+        return await c.answer("Это не твой профиль ❌", show_alert=True)
+
+    bal = row(c.message.chat.id, uid)[0]
+    full_str = fmt_full_num(bal)
+
+    if len(full_str) <= 180:
+        await c.answer(f"💰 Твой полный баланс:\n{full_str} 💵", show_alert=True)
+    else:
+        await c.answer()
+        await c.message.reply(
+            f"💰 <b>Полный баланс ({html.escape(c.from_user.first_name or 'Игрок')}):</b>\n"
+            f"<code>{full_str}</code> 💵",
+            parse_mode="HTML",
+        )
 
 @dp.message(Command("bonus"))
 @dp.message(F.text.lower().in_({"бонус", "🎁 бонус"}))
