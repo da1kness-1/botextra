@@ -206,6 +206,118 @@ SUFFIXES = [
     (10**21, "Sx"), (10**18, "Qi"), (10**15, "Qa"), (10**12, "T"),
 ]
 
+# ------------------- база (Часть 2: Функции работы с БД — Подблок 1) -------------------
+def format_title_html(title: str) -> str:
+    if not title:
+        return ""
+    if title.startswith(("🟨", "🟥")):
+        return f"<b><code>{html.escape(title)}</code></b>"
+    return f"<b>{html.escape(title)}</b>"
+
+def get_shop_profile(uid: int) -> tuple[str, str, int]:
+    r = db.execute("SELECT title, rank, extra_limit FROM shop_profile WHERE uid=?", (uid,)).fetchone()
+    return (r[0] or "", r[1] or "", int(r[2] or 0)) if r else ("", "", 0)
+
+def get_saved_cosmetics(uid: int) -> tuple[str, str]:
+    r = db.execute("SELECT title, rank, saved_title, saved_rank FROM shop_profile WHERE uid=?", (uid,)).fetchone()
+    if not r:
+        return "", ""
+    s_title = r[2] or r[0] or ""
+    s_rank = r[3] or r[1] or ""
+    return s_title, s_rank
+
+def get_inventory(uid: int) -> tuple[list[str], list[str]]:
+    r = db.execute("SELECT title, rank, saved_title, saved_rank, inv_titles, inv_ranks FROM shop_profile WHERE uid=?", (uid,)).fetchone()
+    if not r:
+        return [], []
+    titles = [x for x in (r[4] or "").split("|") if x]
+    ranks = [x for x in (r[5] or "").split("|") if x]
+    for old_t in (r[0], r[2]):
+        if old_t and old_t not in titles:
+            titles.append(old_t)
+    for old_r in (r[1], r[3]):
+        if old_r and old_r not in ranks:
+            ranks.append(old_r)
+    return titles, ranks
+
+def get_prestige_info(uid: int) -> tuple[int, int, int, int]:
+    r = db.execute(
+        "SELECT prestige_lvl, prestige_pts, prestige_luck_lvl, prestige_bonus_lvl FROM shop_profile WHERE uid=?",
+        (uid,),
+    ).fetchone()
+    if not r:
+        return 0, 0, 0, 0
+    return int(r[0] or 0), int(r[1] or 0), int(r[2] or 0), int(r[3] or 0)
+
+def get_prestige_price(p_lvl: int) -> int:
+    return PRESTIGE_PRICE * (2 ** max(0, int(p_lvl)))
+
+def add_prestige(uid: int):
+    title, rank, _ = get_shop_profile(uid)
+    s_title, s_rank = get_saved_cosmetics(uid)
+    p_lvl, p_pts, p_luck, p_bonus = get_prestige_info(uid)
+    inv_t, inv_r = get_inventory(uid)
+    db.execute(
+        "INSERT INTO shop_profile (uid, title, rank, extra_limit, saved_title, saved_rank, prestige_lvl, prestige_pts, prestige_luck_lvl, prestige_bonus_lvl, inv_titles, inv_ranks) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+        "ON CONFLICT (uid) DO UPDATE SET extra_limit = 0, prestige_lvl = EXCLUDED.prestige_lvl, prestige_pts = EXCLUDED.prestige_pts, inv_titles = EXCLUDED.inv_titles, inv_ranks = EXCLUDED.inv_ranks",
+        (uid, title, rank, "0", s_title, s_rank, p_lvl + 1, p_pts + 1, p_luck, p_bonus, "|".join(inv_t), "|".join(inv_r)),
+    )
+
+def spend_prestige_pts(uid: int, cost: int, add_luck: int = 0, add_bonus: int = 0):
+    title, rank, extra = get_shop_profile(uid)
+    s_title, s_rank = get_saved_cosmetics(uid)
+    p_lvl, p_pts, p_luck, p_bonus = get_prestige_info(uid)
+    db.execute(
+        "INSERT INTO shop_profile (uid, title, rank, extra_limit, saved_title, saved_rank, prestige_lvl, prestige_pts, prestige_luck_lvl, prestige_bonus_lvl) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+        "ON CONFLICT (uid) DO UPDATE SET prestige_pts = EXCLUDED.prestige_pts, prestige_luck_lvl = EXCLUDED.prestige_luck_lvl, prestige_bonus_lvl = EXCLUDED.prestige_bonus_lvl",
+        (uid, title, rank, str(extra), s_title, s_rank, p_lvl, max(0, p_pts - cost), p_luck + add_luck, p_bonus + add_bonus),
+    )
+
+def set_user_title(uid: int, title: str, save_to_wardrobe: bool = True):
+    _, rank, extra = get_shop_profile(uid)
+    s_title, s_rank = get_saved_cosmetics(uid)
+    inv_t, inv_r = get_inventory(uid)
+    if save_to_wardrobe and title:
+        s_title = title
+        if title not in inv_t:
+            inv_t.append(title)
+    db.execute(
+        "INSERT INTO shop_profile (uid, title, rank, extra_limit, saved_title, saved_rank, inv_titles, inv_ranks) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
+        "ON CONFLICT (uid) DO UPDATE SET title = EXCLUDED.title, saved_title = EXCLUDED.saved_title, inv_titles = EXCLUDED.inv_titles",
+        (uid, title, rank, str(extra), s_title, s_rank, "|".join(inv_t), "|".join(inv_r)),
+    )
+
+def set_user_rank(uid: int, rank: str, save_to_wardrobe: bool = True):
+    title, _, extra = get_shop_profile(uid)
+    s_title, s_rank = get_saved_cosmetics(uid)
+    inv_t, inv_r = get_inventory(uid)
+    if save_to_wardrobe and rank:
+        s_rank = rank
+        if rank not in inv_r:
+            inv_r.append(rank)
+    db.execute(
+        "INSERT INTO shop_profile (uid, title, rank, extra_limit, saved_title, saved_rank, inv_titles, inv_ranks) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
+        "ON CONFLICT (uid) DO UPDATE SET rank = EXCLUDED.rank, saved_rank = EXCLUDED.saved_rank, inv_ranks = EXCLUDED.inv_ranks",
+        (uid, title, rank, str(extra), s_title, s_rank, "|".join(inv_t), "|".join(inv_r)),
+    )
+
+def add_user_extra_limit(uid: int, add_lim: int):
+    title, rank, extra = get_shop_profile(uid)
+    s_title, s_rank = get_saved_cosmetics(uid)
+    db.execute(
+        "INSERT INTO shop_profile (uid, title, rank, extra_limit, saved_title, saved_rank) VALUES (%s, %s, %s, %s, %s, %s) "
+        "ON CONFLICT (uid) DO UPDATE SET extra_limit = EXCLUDED.extra_limit",
+        (uid, title, rank, str(extra + int(add_lim)), s_title, s_rank),
+    )
+
+def get_limit_upgrade_price(extra_lim: int) -> int:
+    level = max(0, int(extra_lim) // LIMIT_UPGRADE_STEP)
+    return LIMIT_UPGRADE_PRICE * (2 ** level)
+
 # ------------------- база (Часть 2: Функции работы с БД — Подблок 2) -------------------
 def track_chat_user(chat, uid):
     if not chat or chat == GLOBAL_CHAT or not uid:
@@ -243,237 +355,6 @@ async def get_chat_link_and_title(c_id: int, cached_title: str = "", cached_unam
         )
         if uname:
             link = f"https://t.me/{uname}"
-        elif chat_info.invite_link:
-            link = chat_info.invite_link
-        else:
-            link = await bot.export_chat_invite_link(c_id)
-    except Exception:
-        pass
-
-    return title, link
-
-def track_user_info(user):
-    if user and not user.is_bot:
-        uname = user.username.lower() if user.username else None
-        fname = user.first_name or "Игрок"
-        db.execute(
-            "INSERT INTO user_names (uid, username, first_name) VALUES (%s, %s, %s) "
-            "ON CONFLICT (uid) DO UPDATE SET username = COALESCE(EXCLUDED.username, user_names.username), first_name = EXCLUDED.first_name",
-            (user.id, uname, fname),
-        )
-
-async def resolve_target_uid(chat_id: int, who: str) -> int | None:
-    who = who.strip()
-    if who.isdigit():
-        return int(who)
-    uname = who.lstrip("@").lower()
-    r = db.execute("SELECT uid FROM user_names WHERE username=?", (uname,)).fetchone()
-    if r:
-        return int(r[0])
-    try:
-        member = await bot.get_chat_member(chat_id, f"@{uname}")
-        track_user_info(member.user)
-        return member.user.id
-    except Exception:
-        return None
-
-def get_setting(key: str, default: str) -> str:
-    r = db.execute("SELECT val FROM settings WHERE key=?", (key,)).fetchone()
-    return r[0] if r else default
-
-def set_setting(key: str, val: str):
-    db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (key, val))
-
-def row(chat, uid):
-    track_chat_user(chat, uid)
-    r = db.execute("SELECT bal, bday FROM users WHERE chat=? AND uid=?", (GLOBAL_CHAT, uid)).fetchone()
-    return (int(r[0]), r[1]) if r else (0, "")
-
-def setbal(chat, uid, v):
-    track_chat_user(chat, uid)
-    bday = row(GLOBAL_CHAT, uid)[1]
-    val_str = str(max(0, int(v)))
-    db.execute("INSERT OR REPLACE INTO users VALUES(?,?,?,?)", (GLOBAL_CHAT, uid, val_str, bday))
-
-def get_luck_bonus_pct(mult: float) -> float:
-    if mult <= 1.0:
-        return 0.0
-    if mult <= 10.0:
-        return round(((mult - 1.0) / 9.0) * 4.0, 2)
-    return round(min(50.0, 4.0 + ((mult - 10.0) / 90.0) * 46.0), 2)
-
-def fmt_luck(mult: float) -> str:
-    pct = get_luck_bonus_pct(mult)
-    return f"+{pct:g}%"
-
-def fmt_full_num(n: int) -> str:
-    return f"{int(n):,}".replace(",", " ")
-
-def fmt_num(n: int) -> str:
-    n = int(n)
-    if n < 10**12:
-        return f"{n:,}".replace(",", " ")
-    if n >= 10**36:
-        s = str(n)
-        return f"{s[0]}.{s[1:3]}e+{len(s) - 1}"
-    for div, suf in SUFFIXES:
-        if n >= div:
-            val = Decimal(n) / Decimal(div)
-            return f"{val:.2f}".rstrip("0").rstrip(".") + f" {suf}"
-    return str(n)
-
-def get_luck(chat, uid) -> float:
-    r = db.execute("SELECT mult FROM luck WHERE chat=? AND uid=?", (GLOBAL_CHAT, uid)).fetchone()
-    return round(float(r[0]), 2) if r else 1.0
-
-def set_luck(chat, uid, mult: float):
-    db.execute("INSERT OR REPLACE INTO luck VALUES(?,?,?)", (GLOBAL_CHAT, uid, round(max(1.0, float(mult)), 2)))
-
-def get_luck_upgrade_info(cur_luck: float):
-    if cur_luck >= MAX_PLAYER_LUCK:
-        return None, None
-    level = max(0, round((cur_luck - 1.0) / LUCK_STEP))
-    next_luck = round(min(MAX_PLAYER_LUCK, 1.0 + (level + 1) * LUCK_STEP), 1)
-    price = int(LUCK_BASE_PRICE * (2.3 ** level))
-    return next_luck, price
-
-def get_transfer_info(chat, uid):
-    today = datetime.date.today().isoformat()
-    r = db.execute("SELECT tday, sent, unlimited FROM transfers WHERE chat=? AND uid=?", (GLOBAL_CHAT, uid)).fetchone()
-    if not r:
-        return today, 0, 0
-    tday, sent, unlimited = r
-    sent = int(sent)
-    if tday != today:
-        sent = 0
-        db.execute("INSERT OR REPLACE INTO transfers VALUES(?,?,?,?,?)", (GLOBAL_CHAT, uid, today, "0", unlimited))
-    return today, sent, unlimited
-
-def add_transfer_sent(chat, uid, amount):
-    today, sent, unlimited = get_transfer_info(GLOBAL_CHAT, uid)
-    db.execute("INSERT OR REPLACE INTO transfers VALUES(?,?,?,?,?)", (GLOBAL_CHAT, uid, today, str(sent + int(amount)), unlimited))
-
-def set_unlimited(chat, uid, flag: int):
-    today, sent, _ = get_transfer_info(GLOBAL_CHAT, uid)
-    db.execute("INSERT OR REPLACE INTO transfers VALUES(?,?,?,?,?)", (GLOBAL_CHAT, uid, today, str(sent), flag))
-
-def reset_daily_sent(chat, uid):
-    today, _, unlimited = get_transfer_info(GLOBAL_CHAT, uid)
-    db.execute("INSERT OR REPLACE INTO transfers VALUES(?,?,?,?,?)", (GLOBAL_CHAT, uid, today, "0", unlimited))
-
-def claim_bonus(chat, uid):
-    today = datetime.date.today().isoformat()
-    bal, bday = row(chat, uid)
-    if bday == today:
-        return None
-    luck = get_luck(GLOBAL_CHAT, uid)
-    _, _, _, p_bonus_lvl = get_prestige_info(uid)
-    min_bonus = min(30_000, int(5_000 + (luck - 1.0) * 2_777))
-    extra_bonus = p_bonus_lvl * 2_000_000
-    amount = (random.randint(min_bonus // 1000, 50) * 1000) + extra_bonus
-    db.execute("INSERT OR REPLACE INTO users VALUES(?,?,?,?)", (GLOBAL_CHAT, uid, str(bal + amount), today))
-    return amount
-
-def register_referral(uid: int, referrer_id: int) -> bool:
-    if uid == referrer_id:
-        return False
-    exists_user = db.execute("SELECT 1 FROM users WHERE uid=?", (uid,)).fetchone()
-    exists_ref = db.execute("SELECT 1 FROM referrals WHERE uid=?", (uid,)).fetchone()
-    if exists_user or exists_ref:
-        return False
-    db.execute(
-        "INSERT INTO referrals (uid, referrer_id, joined_at, rewarded, games_played) VALUES (%s, %s, %s, 0, 0)",
-        (uid, referrer_id, time.time()),
-    )
-    return True
-
-def add_ref_game(uid: int):
-    db.execute(
-        "UPDATE referrals SET games_played = COALESCE(games_played, 0) + 1 WHERE uid=? AND rewarded=0",
-        (uid,),
-    )
-
-async def check_and_reward_referral(uid: int):
-    r = db.execute(
-        "SELECT referrer_id, joined_at, rewarded, COALESCE(games_played, 0) FROM referrals WHERE uid=?",
-        (uid,),
-    ).fetchone()
-    if not r or int(r[2]) == 1:
-        return
-
-    referrer_id, joined_at, games_played = int(r[0]), float(r[1]), int(r[3])
-    if time.time() - joined_at < REF_MIN_SECONDS or games_played < REF_MIN_GAMES:
-        return
-
-    if not await is_subscribed(uid):
-        return
-
-    async with get_user_lock(referrer_id):
-        check_again = db.execute("SELECT rewarded FROM referrals WHERE uid=?", (uid,)).fetchone()
-        if not check_again or int(check_again[0]) == 1:
-            return
-
-        db.execute("UPDATE referrals SET rewarded = 1 WHERE uid=?", (uid,))
-        cnt = db.execute(
-            "SELECT COUNT(*) FROM referrals WHERE referrer_id=? AND rewarded=1",
-            (referrer_id,),
-        ).fetchone()[0]
-
-        reward = int(cnt) * REF_BASE_REWARD
-        cur_bal = row(GLOBAL_CHAT, referrer_id)[0]
-        setbal(GLOBAL_CHAT, referrer_id, cur_bal + reward)
-
-    try:
-        await bot.send_message(
-            referrer_id,
-            f"🤝 <b>РЕФЕРАЛ ПОДТВЕРЖДЁН!</b>\n"
-            f"<blockquote>"
-            f"👤 Твой друг поиграл 15 минут в боте!\n"
-            f"👥 Всего активных друзей: <b>{cnt}</b>\n"
-            f"💵 Начислен бонус: <b>+{fmt_num(reward)} 💵</b>"
-            f"</blockquote>",
-            parse_mode="HTML",
-        )
-    except Exception:
-        pass
-
-# ------------------- база (Часть 2: Функции работы с БД — Подблок 2) -------------------
-def track_chat_user(chat, uid):
-    if not chat or chat == GLOBAL_CHAT or not uid:
-        return
-    if chat > 0 and chat != uid:
-        return
-    db.execute(
-        "INSERT INTO chat_members (chat, uid) VALUES (%s, %s) ON CONFLICT (chat, uid) DO NOTHING",
-        (chat, uid),
-    )
-
-def track_chat_info(chat_obj):
-    if not chat_obj or chat_obj.type == "private":
-        return
-    title = chat_obj.title or "Без названия"
-    uname = chat_obj.username or ""
-    db.execute(
-        "INSERT INTO bot_chats (chat_id, title, username) VALUES (%s, %s, %s) "
-        "ON CONFLICT (chat_id) DO UPDATE SET title = EXCLUDED.title, username = EXCLUDED.username",
-        (chat_obj.id, title, uname),
-    )
-
-async def get_chat_link_and_title(c_id: int, cached_title: str = "", cached_uname: str = "") -> tuple[str, str | None]:
-    title = cached_title or f"Чат {c_id}"
-    link = f"https://t.me{cached_uname}" if cached_uname else None
-
-    try:
-        chat_info = await bot.get_chat(c_id)
-        if chat_info.title:
-            title = chat_info.title
-        uname = chat_info.username or ""
-        db.execute(
-            "UPDATE bot_chats SET title = %s, username = %s WHERE chat_id = %s",
-            (title, uname, c_id),
-        )
-        if uname:
-            link = f"https://t.me{uname}"
         elif chat_info.invite_link:
             link = chat_info.invite_link
         else:
