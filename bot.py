@@ -1090,6 +1090,21 @@ class SubMiddleware(BaseMiddleware):
             if not is_bot_command(event.text):
                 return await handler(event, data)
 
+        # Проверка прав администратора у самого бота в группе
+        chat = event.chat if isinstance(event, Message) else (event.message.chat if isinstance(event, CallbackQuery) and event.message else None)
+        if chat and chat.type in ("group", "supergroup"):
+            try:
+                bot_member = await bot.get_chat_member(chat_id=chat.id, user_id=bot.id)
+                if bot_member.status not in ("administrator", "creator"):
+                    err_text = "❌ Я не могу писать без админки! Выдайте мне права администратора."
+                    if isinstance(event, Message):
+                        await event.reply(err_text)
+                    elif isinstance(event, CallbackQuery):
+                        await event.answer(err_text, show_alert=True)
+                    return
+            except Exception as e:
+                logging.warning(f"Ошибка проверки админки бота: {e}")
+
         if not await is_subscribed(user.id):
             mention = html.escape(user.first_name or "Игрок")
             text = (
