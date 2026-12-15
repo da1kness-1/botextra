@@ -555,6 +555,9 @@ async def setup_bot_commands():
     commands = [
         BotCommand(command="start", description="📋 Главное меню и список игр"),
         BotCommand(command="balance", description="💵 Проверить баланс, удачу и лимит"),
+        BotCommand(command="duel", description="⚔️ Дуэль 1 на 1 или русская рулетка (напр. /duel 1000)"),
+        BotCommand(command="lottery", description="🎟 Запустить лотерею чата (напр. /lottery 1000)"),
+        BotCommand(command="crash", description="🚀 Запустить общий полёт Краш"),
         BotCommand(command="shop", description="🛒 Магазин кейсов, титулов и перерождения"),
         BotCommand(command="inv", description="🎒 Инвентарь титулов и званий"),
         BotCommand(command="ref", description="🤝 Пригласить друзей и получить бонус"),
@@ -621,7 +624,9 @@ MENU = (
     "🎲 <code>куб 1000 больше 4</code> — больше/меньше\n"
     "🎡 <code>рул 1000 к</code> — рулетка (<code>к</code> / <code>ч</code> / <code>з</code>)\n"
     "🎰 <code>казино 1000</code> — автоматы (до x5)\n"
-    "🚀 <code>краш</code> — общий полёт для всех игроков (до x100)"
+    "🚀 <code>краш</code> — общий полёт для всех игроков (до x100)\n"
+    "⚔️ <code>дуэль 1000</code> — бой 1 на 1 (кубики) или русская рулетка (2–6)\n"
+    "🎟 <code>лотерея 1000</code> / <code>лот 1000</code> — общий розыгрыш в чате"
     "</blockquote>"
 )
 
@@ -1003,6 +1008,7 @@ BOT_TRIGGERS = (
     "админ", "мины", "джокер", "21", "блэкджек", "бж", "куб", "рул", "лог",
     "казино", "краш", "ставка", "ст", "п ", "выдать", "забрать",
     "себе", "безлимит", "вернутьлимит", "сброслимит",
+    "дуэль", "лотерея", "лот",
     "💵", "🎁", "🍀", "🛒", "🎒", "🏆", "📋", "👑", "🌍", "🤝",
 )
 
@@ -3491,6 +3497,479 @@ async def cb_crash_multi_cash(c: CallbackQuery):
             lobby["msg"],
             render_crash_end(lobby, real_crash, max_reached=(real_crash >= 100.0)),
         )
+
+# ------------------- ДУЭЛИ (КУБИКИ И РУССКАЯ РУЛЕТКА) - Часть 1 -------------------
+DUELS: dict[str, dict] = {}
+
+def cleanup_old_duels():
+    now = time.time()
+    expired = [did for did, d in DUELS.items() if now - d["created_at"] > 600]
+    for did in expired:
+        d = DUELS.pop(did, None)
+        if d and d["state"] in ("mode_select", "waiting"):
+            for uid in d["players"]:
+                setbal(d["chat"], uid, row(d["chat"], uid)[0] + d["bet"])
+
+def render_rr_lobby(d: dict) -> str:
+    p_lines = "\n".join(f"• {html.escape(name)}" for name in d["players"].values())
+    bank = d["bet"] * len(d["players"])
+    prize = int(Decimal(bank) * Decimal("0.90"))
+    return (
+        f"🔫 <b>РУССКАЯ РУЛЕТКА · НАБОР ИГРОКОВ ({len(d['players'])}/6)</b>\n"
+        f"<blockquote>"
+        f"💵 Вход: <b>{fmt_num(d['bet'])} 💵</b>\n"
+        f"🏆 Текущий приз (90%): <b>{fmt_num(prize)} 💵</b>\n"
+        f"👥 <b>Участники:</b>\n{p_lines}"
+        f"</blockquote>\n"
+        f"👇 Жмите «Войти», а создатель может запустить игру от 2 человек!"
+    )
+
+def rr_lobby_kb(did: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🔫 Войти в игру", callback_data=f"dl_join|{did}")],
+        [
+            InlineKeyboardButton(text="🔥 Начать игру", callback_data=f"dl_start|{did}"),
+            InlineKeyboardButton(text="❌ Отмена", callback_data=f"dl_can|{did}"),
+        ]
+    ])
+
+def render_rr_turn(d: dict, last_event: str = "") -> str:
+    alive_names = [
+        f"👉 <b>{html.escape(d['players'][uid])}</b>" if uid == d["alive"][d["turn_idx"]] else f"• {html.escape(d['players'][uid])}"
+        for uid in d["alive"]
+    ]
+    cur_uid = d["alive"][d["turn_idx"]]
+    cur_name = html.escape(d["players"][cur_uid])
+    bank = d["bet"] * len(d["players"])
+    prize = int(Decimal(bank) * Decimal("0.90"))
+    event_block = f"{last_event}\n\n" if last_event else ""
+    return (
+        f"🔫 <b>РУССКАЯ РУЛЕТКА · ПЕРЕСТРЕЛКА</b>\n"
+        f"<blockquote>"
+        f"{event_block}"
+        f"🏆 Приз победителю (90%): <b>{fmt_num(prize)} 💵</b>\n"
+        f"🔄 Барабан: <b>{d['chamber']} / 6</b> камор проверено\n\n"
+        f"👥 <b>Выжившие ({len(d['alive'])}):</b>\n" + "\n".join(alive_names) +
+        f"</blockquote>\n"
+        f"🎯 Очередь игрока: <b>{cur_name}</b> (20 сек. на ход)"
+    )
+
+async def _rr_turn_timer(did: str, turn_token: int):
+    await asyncio.sleep(20)
+    d = DUELS.get(did)
+    if not d or d["state"] != "playing" or d.get("turn_token") != turn_token:
+        return
+    await _process_rr_shot(did, auto=True)
+
+async def _process_rr_shot(did: str, auto: bool = False):
+    d = DUELS.get(did)
+    if not d or d["state"] != "playing":
+        return
+
+    shooter_uid = d["alive"][d["turn_idx"]]
+    shooter_name = html.escape(d["players"][shooter_uid])
+    d["chamber"] += 1
+    prefix = "⏰ Время вышло! Авто-спуск: " if auto else ""
+
+    if d["chamber"] == d["bullet"]:
+        d["alive"].pop(d["turn_idx"])
+        last_event = f"💥 {prefix}<b>БАХ! {shooter_name} выбывает из игры!</b>"
+
+        if len(d["alive"]) == 1:
+            d["state"] = "ended"
+            DUELS.pop(did, None)
+            win_uid = d["alive"][0]
+            win_name = html.escape(d["players"][win_uid])
+            prize = int(Decimal(d["bet"] * len(d["players"])) * Decimal("0.90"))
+            setbal(d["chat"], win_uid, row(d["chat"], win_uid)[0] + prize)
+            return await _safe_edit_final(
+                d["msg"],
+                f"🏆 <b>РУССКАЯ РУЛЕТКА · ПОБЕДИТЕЛЬ ОПРЕДЕЛЁН!</b>\n"
+                f"<blockquote>"
+                f"{last_event}\n\n"
+                f"👑 Выживший: <b>{win_name}</b>\n"
+                f"💰 Выигрыш (90% банка): <b>+{fmt_num(prize)} 💵</b>"
+                f"</blockquote>",
+            )
+
+        d["chamber"] = 0
+        d["bullet"] = random.randint(1, 6)
+        if d["turn_idx"] >= len(d["alive"]):
+            d["turn_idx"] = 0
+        last_event += "\n🔄 <i>Барабан перезаряжен (1 патрон на 6 камор)!</i>"
+    else:
+        last_event = f"💨 {prefix}<b>Щёлк!</b> {shooter_name} остался жив!"
+        d["turn_idx"] = (d["turn_idx"] + 1) % len(d["alive"])
+
+    d["turn_token"] = d.get("turn_token", 0) + 1
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🔫 Нажать на курок", callback_data=f"dl_shot|{did}")]
+    ])
+    try:
+        await d["msg"].edit_text(render_rr_turn(d, last_event), reply_markup=kb, parse_mode="HTML")
+    except Exception:
+        pass
+    asyncio.create_task(_rr_turn_timer(did, d["turn_token"]))
+
+@dp.message(F.text.regexp(r"(?i)^(/duel(?:@\w+)?|дуэль)(?:\s+(\d+))?$"))
+async def cmd_duel(m: Message):
+    if m.chat.type == "private":
+        return await m.answer("❌ Дуэли доступны только в групповых чатах!")
+
+    parts = m.text.split()
+    if len(parts) < 2:
+        return await m.reply("⚔️ Укажи ставку для дуэли! Пример: <code>дуэль 1000</code> или <code>/duel 1000</code>", parse_mode="HTML")
+
+    cleanup_old_duels()
+    bet = safe_parse_int(parts[1])
+    uid = m.from_user.id
+
+    async with get_user_lock(uid):
+        if not await check_bet(m, bet):
+            return
+        if any(uid in d["players"] and d["state"] in ("mode_select", "waiting", "playing") for d in DUELS.values()):
+            return await m.reply("⚠️ Ты уже участвуешь в другой активной дуэли!")
+
+        spend(m, bet)
+        did = f"{uid}_{random.randint(1000, 9999)}"
+        name = m.from_user.first_name or "Игрок"
+        DUELS[did] = {
+            "chat": m.chat.id,
+            "creator_id": uid,
+            "bet": bet,
+            "mode": None,
+            "state": "mode_select",
+            "players": {uid: name},
+            "created_at": time.time(),
+            "msg": None,
+        }
+
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(text="🎲 Кубики (1 на 1)", callback_data=f"dl_mode|{did}|dice"),
+            InlineKeyboardButton(text="🔫 Русская рулетка (2–6)", callback_data=f"dl_mode|{did}|rr"),
+        ],
+        [InlineKeyboardButton(text="❌ Отмена", callback_data=f"dl_can|{did}")],
+    ])
+
+    msg = await m.answer(
+        f"⚔️ <b>СОЗДАНИЕ ДУЭЛИ · {html.escape(name)}</b>\n"
+        f"<blockquote>💵 Ставка: <b>{fmt_num(bet)} 💵</b></blockquote>\n"
+        f"👇 Выбери режим игры:",
+        reply_markup=kb,
+        parse_mode="HTML",
+    )
+    DUELS[did]["msg"] = msg
+
+# ------------------- ДУЭЛИ (КУБИКИ И РУССКАЯ РУЛЕТКА) - Часть 2 -------------------
+@dp.callback_query(F.data.startswith("dl_mode|"))
+async def cb_duel_mode(c: CallbackQuery):
+    _, did, mode = c.data.split("|")
+    d = DUELS.get(did)
+    if not d or d["state"] != "mode_select":
+        return await c.answer("Дуэль устарела ⏳", show_alert=True)
+    if c.from_user.id != d["creator_id"]:
+        return await c.answer("Режим выбирает только создатель дуэли ❌", show_alert=True)
+
+    d["mode"] = mode
+    d["state"] = "waiting"
+    c_name = html.escape(d["players"][d["creator_id"]])
+    await c.answer()
+
+    if mode == "dice":
+        prize = int(Decimal(d["bet"] * 2) * Decimal("0.90"))
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text=f"🎲 Принять бой ({fmt_num(d['bet'])} 💵)", callback_data=f"dl_join|{did}")],
+            [InlineKeyboardButton(text="❌ Отменить дуэль", callback_data=f"dl_can|{did}")],
+        ])
+        await c.message.edit_text(
+            f"🎲 <b>ДУЭЛЬ НА КУБИКАХ (1 НА 1)</b>\n"
+            f"<blockquote>"
+            f"👤 Инициатор: <b>{c_name}</b>\n"
+            f"💵 Ставка: <b>{fmt_num(d['bet'])} 💵</b> (Приз 90%: <b>{fmt_num(prize)} 💵</b>)\n"
+            f"💡 Бросаем по кубику — у кого больше, тот забирает банк!"
+            f"</blockquote>\n"
+            f"👇 Кто примет вызов?",
+            reply_markup=kb,
+            parse_mode="HTML",
+        )
+    else:
+        await c.message.edit_text(render_rr_lobby(d), reply_markup=rr_lobby_kb(did), parse_mode="HTML")
+
+@dp.callback_query(F.data.startswith("dl_can|"))
+async def cb_duel_cancel(c: CallbackQuery):
+    did = c.data.split("|")[1]
+    d = DUELS.get(did)
+    if not d or d["state"] not in ("mode_select", "waiting"):
+        return await c.answer("Дуэль уже идёт или завершена ⏳", show_alert=True)
+    if c.from_user.id != d["creator_id"]:
+        return await c.answer("Отменить может только создатель ❌", show_alert=True)
+
+    d = DUELS.pop(did, None)
+    if d:
+        for uid in d["players"]:
+            setbal(d["chat"], uid, row(d["chat"], uid)[0] + d["bet"])
+    await c.message.edit_text("❌ <b>Дуэль отменена создателем.</b> Ставки возвращены.", parse_mode="HTML")
+    await c.answer()
+
+@dp.callback_query(F.data.startswith("dl_join|"))
+async def cb_duel_join(c: CallbackQuery):
+    did = c.data.split("|")[1]
+    d = DUELS.get(did)
+    if not d or d["state"] != "waiting":
+        return await c.answer("Набор в эту дуэль уже закрыт ⏳", show_alert=True)
+
+    uid = c.from_user.id
+    if uid in d["players"]:
+        return await c.answer("Ты уже в этой дуэли! ❌", show_alert=True)
+
+    async with get_user_lock(uid):
+        if d["state"] != "waiting":
+            return await c.answer("Набор уже закрыт!", show_alert=True)
+        if d["mode"] == "rr" and len(d["players"]) >= 6:
+            return await c.answer("Комната уже заполнена (6/6)!", show_alert=True)
+
+        bal = row(d["chat"], uid)[0]
+        if bal < d["bet"]:
+            return await c.answer(f"Не хватает 💵! Нужно {fmt_num(d['bet'])}", show_alert=True)
+
+        setbal(d["chat"], uid, bal - d["bet"])
+        add_ref_game(uid)
+        d["players"][uid] = c.from_user.first_name or "Игрок"
+
+        if d["mode"] == "dice":
+            d["state"] = "playing"
+            DUELS.pop(did, None)
+            c_id = d["creator_id"]
+            c_name = html.escape(d["players"][c_id])
+            o_name = html.escape(d["players"][uid])
+            await c.answer("🎲 Бой начался!")
+
+            await c.message.edit_text(
+                f"🎲 <b>ДУЭЛЬ НА КУБИКАХ</b>\n👤 <b>{c_name}</b> 🆚 <b>{o_name}</b>\n🎲 Бросаем кубики...",
+                parse_mode="HTML",
+            )
+            d1_msg = await c.message.answer_dice(emoji="🎲")
+            await asyncio.sleep(0.5)
+            d2_msg = await c.message.answer_dice(emoji="🎲")
+            v1, v2 = d1_msg.dice.value, d2_msg.dice.value
+            await asyncio.sleep(2.5)
+
+            prize = int(Decimal(d["bet"] * 2) * Decimal("0.90"))
+            if v1 > v2:
+                setbal(d["chat"], c_id, row(d["chat"], c_id)[0] + prize)
+                res = f"🏆 Победил <b>{c_name}</b> и забрал <b>+{fmt_num(prize)} 💵</b> (90% банка)!"
+            elif v2 > v1:
+                setbal(d["chat"], uid, row(d["chat"], uid)[0] + prize)
+                res = f"🏆 Победил <b>{o_name}</b> и забрал <b>+{fmt_num(prize)} 💵</b> (90% банка)!"
+            else:
+                setbal(d["chat"], c_id, row(d["chat"], c_id)[0] + d["bet"])
+                setbal(d["chat"], uid, row(d["chat"], uid)[0] + d["bet"])
+                res = "🤝 <b>Ничья!</b> Ставки возвращены обоим."
+
+            return await c.message.edit_text(
+                f"🎲 <b>ИТОГИ ДУЭЛИ</b>\n"
+                f"<blockquote>"
+                f"👤 {c_name}: выпало <b>{v1}</b>\n"
+                f"👤 {o_name}: выпало <b>{v2}</b>\n\n"
+                f"{res}"
+                f"</blockquote>",
+                parse_mode="HTML",
+            )
+
+        if len(d["players"]) >= 6:
+            await c.answer("🔫 Комната полная (6/6)! Начинаем!")
+            return await _start_russian_roulette(did)
+
+    await c.answer("🔫 Ты вошёл в Русскую рулетку!")
+    try:
+        await c.message.edit_text(render_rr_lobby(d), reply_markup=rr_lobby_kb(did), parse_mode="HTML")
+    except Exception:
+        pass
+
+async def _start_russian_roulette(did: str):
+    d = DUELS.get(did)
+    if not d or d["state"] != "waiting":
+        return
+    d["state"] = "playing"
+    d["alive"] = list(d["players"].keys())
+    random.shuffle(d["alive"])
+    d["turn_idx"] = 0
+    d["chamber"] = 0
+    d["bullet"] = random.randint(1, 6)
+    d["turn_token"] = 1
+
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🔫 Нажать на курок", callback_data=f"dl_shot|{did}")]
+    ])
+    try:
+        await d["msg"].edit_text(render_rr_turn(d), reply_markup=kb, parse_mode="HTML")
+    except Exception:
+        pass
+    asyncio.create_task(_rr_turn_timer(did, d["turn_token"]))
+
+@dp.callback_query(F.data.startswith("dl_start|"))
+async def cb_duel_rr_start(c: CallbackQuery):
+    did = c.data.split("|")[1]
+    d = DUELS.get(did)
+    if not d or d["state"] != "waiting":
+        return await c.answer("Игра уже идёт или устарела ⏳", show_alert=True)
+    if c.from_user.id != d["creator_id"]:
+        return await c.answer("Запустить может только создатель ❌", show_alert=True)
+    if len(d["players"]) < 2:
+        return await c.answer("Нужно минимум 2 игрока! 👥", show_alert=True)
+
+    await c.answer("🔥 Перестрелка началась!")
+    await _start_russian_roulette(did)
+
+@dp.callback_query(F.data.startswith("dl_shot|"))
+async def cb_duel_rr_shot(c: CallbackQuery):
+    did = c.data.split("|")[1]
+    d = DUELS.get(did)
+    if not d or d["state"] != "playing":
+        return await c.answer("Игра уже завершена ⏳", show_alert=True)
+
+    uid = c.from_user.id
+    if uid not in d["alive"]:
+        return await c.answer("Ты уже выбыл или не участвуешь ❌", show_alert=True)
+    if uid != d["alive"][d["turn_idx"]]:
+        return await c.answer("Сейчас не твой ход! ⏳", show_alert=True)
+
+    await c.answer("🔫 Щёлк...")
+    await _process_rr_shot(did, auto=False)
+
+# ------------------- ЛОТЕРЕЯ ЧАТА -------------------
+CHAT_LOTTERIES: dict[int, dict] = {}
+
+def lottery_kb(chat_id: int, price: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f"🎟 Купить билет ({fmt_num(price)} 💵)", callback_data=f"lot_buy|{chat_id}")]
+    ])
+
+def render_lottery_text(lot: dict, sec_left: int) -> str:
+    players = lot["players"]
+    bank = lot["price"] * len(players)
+    prize = int(Decimal(bank) * Decimal("0.90"))
+    p_list = ", ".join(html.escape(name) for name in players.values()) if players else "<i>пока никого</i>"
+    return (
+        f"🎟 <b>ЛОТЕРЕЯ ЧАТА · РОЗЫГРЫШ БАНКА</b>\n"
+        f"<blockquote>"
+        f"⏳ До розыгрыша: <b>{sec_left} сек.</b>\n"
+        f"🏷 Цена билета: <b>{fmt_num(lot['price'])} 💵</b>\n"
+        f"💰 Текущий приз (90%): <b>{fmt_num(prize)} 💵</b>\n"
+        f"👥 Участников ({len(players)}): {p_list}"
+        f"</blockquote>\n"
+        f"👇 Жми на кнопку ниже, чтобы участвовать!"
+    )
+
+async def _run_chat_lottery(chat_id: int, lot: dict):
+    msg = lot["msg"]
+    for sec in range(45, 0, -15):
+        await asyncio.sleep(15)
+        if CHAT_LOTTERIES.get(chat_id) is not lot:
+            return
+        lot["sec_left"] = sec
+        try:
+            await msg.edit_text(render_lottery_text(lot, sec), reply_markup=lottery_kb(chat_id, lot["price"]), parse_mode="HTML")
+        except Exception:
+            pass
+
+    await asyncio.sleep(15)
+    if CHAT_LOTTERIES.pop(chat_id, None) is not lot:
+        return
+
+    players = lot["players"]
+    if len(players) == 0:
+        return await _safe_edit_final(msg, "❌ <b>ЛОТЕРЕЯ ОТМЕНЕНА</b> (никто не купил билет).")
+
+    if len(players) == 1:
+        only_uid = next(iter(players.keys()))
+        setbal(chat_id, only_uid, row(chat_id, only_uid)[0] + lot["price"])
+        return await _safe_edit_final(
+            msg,
+            f"🎟 <b>ЛОТЕРЕЯ ОТМЕНЕНА</b>\n<blockquote>Участвовал только 1 игрок — стоимость билета (<b>{fmt_num(lot['price'])} 💵</b>) возвращена.</blockquote>",
+        )
+
+    winner_uid = random.choice(list(players.keys()))
+    winner_name = html.escape(players[winner_uid])
+    total_bank = lot["price"] * len(players)
+    prize = int(Decimal(total_bank) * Decimal("0.90"))
+
+    setbal(chat_id, winner_uid, row(chat_id, winner_uid)[0] + prize)
+
+    await _safe_edit_final(
+        msg,
+        f"🎉 <b>ЛОТЕРЕЯ ЗАВЕРШЕНА!</b>\n"
+        f"<blockquote>"
+        f"👥 Всего билетов куплено: <b>{len(players)}</b>\n"
+        f"🏆 Победитель: <b>{winner_name}</b>\n"
+        f"💰 Выигрыш (90% банка): <b>+{fmt_num(prize)} 💵</b>"
+        f"</blockquote>",
+    )
+
+@dp.message(F.text.regexp(r"(?i)^(/lottery(?:@\w+)?|лотерея|лот)(?:\s+(\d+))?$"))
+async def cmd_lottery_start(m: Message):
+    if m.chat.type == "private":
+        return await m.answer("❌ Лотерею можно запустить только в группе!")
+
+    parts = m.text.split()
+    if len(parts) < 2:
+        return await m.reply("🎟 Укажи цену билета! Пример: <code>лотерея 1000</code> или <code>/lottery 1000</code>", parse_mode="HTML")
+
+    chat_id = m.chat.id
+    if chat_id in CHAT_LOTTERIES:
+        return await m.answer("⏳ В этом чате уже идёт розыгрыш! Покупай билет по кнопке выше.")
+
+    price = safe_parse_int(parts[1])
+    uid = m.from_user.id
+
+    async with get_user_lock(uid):
+        if not await check_bet(m, price):
+            return
+        spend(m, price)
+
+    lot = {
+        "chat": chat_id,
+        "price": price,
+        "sec_left": 60,
+        "players": {uid: m.from_user.first_name or "Игрок"},
+        "msg": None,
+    }
+    CHAT_LOTTERIES[chat_id] = lot
+
+    msg = await m.answer(render_lottery_text(lot, 60), reply_markup=lottery_kb(chat_id, price), parse_mode="HTML")
+    lot["msg"] = msg
+    asyncio.create_task(_run_chat_lottery(chat_id, lot))
+
+@dp.callback_query(F.data.startswith("lot_buy|"))
+async def cb_lottery_buy(c: CallbackQuery):
+    chat_id = int(c.data.split("|")[1])
+    uid = c.from_user.id
+
+    async with get_user_lock(uid):
+        lot = CHAT_LOTTERIES.get(chat_id)
+        if not lot:
+            return await c.answer("Розыгрыш уже завершился ⏳", show_alert=True)
+        if uid in lot["players"]:
+            return await c.answer("Ты уже купил билет в эту лотерею! 🎟", show_alert=True)
+
+        bal = row(chat_id, uid)[0]
+        if bal < lot["price"]:
+            return await c.answer(f"Не хватает 💵! Билет стоит {fmt_num(lot['price'])}", show_alert=True)
+
+        setbal(chat_id, uid, bal - lot["price"])
+        add_ref_game(uid)
+        lot["players"][uid] = c.from_user.first_name or "Игрок"
+
+    await c.answer("🎟 Билет куплен! Удачи в розыгрыше!")
+    try:
+        await c.message.edit_text(
+            render_lottery_text(lot, lot["sec_left"]),
+            reply_markup=lottery_kb(chat_id, lot["price"]),
+            parse_mode="HTML",
+        )
+    except Exception:
+        pass
 
 # ---------------- вебхук / поллинг ----------------
 async def webhook_handler(request: web.Request):
