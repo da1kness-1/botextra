@@ -112,6 +112,18 @@ db.execute(
 db.execute("DELETE FROM chat_members WHERE chat > 0 AND chat <> uid")
 
 db.execute(
+    """CREATE TABLE IF NOT EXISTS bot_chats(
+    chat_id BIGINT PRIMARY KEY,
+    title TEXT DEFAULT '',
+    username TEXT DEFAULT '')"""
+)
+db.execute(
+    """INSERT INTO bot_chats (chat_id)
+       SELECT DISTINCT chat FROM chat_members WHERE chat < 0
+       ON CONFLICT (chat_id) DO NOTHING"""
+)
+
+db.execute(
     """CREATE TABLE IF NOT EXISTS user_names(
     uid BIGINT PRIMARY KEY,
     username TEXT,
@@ -316,6 +328,41 @@ def track_chat_user(chat, uid):
         "INSERT INTO chat_members (chat, uid) VALUES (%s, %s) ON CONFLICT (chat, uid) DO NOTHING",
         (chat, uid),
     )
+
+def track_chat_info(chat_obj):
+    if not chat_obj or chat_obj.type == "private":
+        return
+    title = chat_obj.title or "Без названия"
+    uname = chat_obj.username or ""
+    db.execute(
+        "INSERT INTO bot_chats (chat_id, title, username) VALUES (%s, %s, %s) "
+        "ON CONFLICT (chat_id) DO UPDATE SET title = EXCLUDED.title, username = EXCLUDED.username",
+        (chat_obj.id, title, uname),
+    )
+
+async def get_chat_link_and_title(c_id: int, cached_title: str = "", cached_uname: str = "") -> tuple[str, str | None]:
+    title = cached_title or f"Чат {c_id}"
+    link = f"https://t.me{cached_uname}" if cached_uname else None
+
+    try:
+        chat_info = await bot.get_chat(c_id)
+        if chat_info.title:
+            title = chat_info.title
+        uname = chat_info.username or ""
+        db.execute(
+            "UPDATE bot_chats SET title = %s, username = %s WHERE chat_id = %s",
+            (title, uname, c_id),
+        )
+        if uname:
+            link = f"https://t.me{uname}"
+        elif chat_info.invite_link:
+            link = chat_info.invite_link
+        else:
+            link = await bot.export_chat_invite_link(c_id)
+    except Exception:
+        pass
+
+    return title, link
 
 def track_user_info(user):
     if user and not user.is_bot:
@@ -985,6 +1032,40 @@ async def is_subscribed(uid: int) -> bool:
         logging.warning(f"Ошибка проверки подписки: {e}")
         return True
 
+@dp.my_chat_member()
+async def on_bot_chat_status(event):
+    if event.chat.type == "private":
+        return
+    status = event.new_chat_member.status
+    if status in ("member", "administrator"):
+        track_chat_info(event.chat)
+        if ADMIN_ID != 0:
+            title, link = await get_chat_link_and_title(
+                event.chat.id, event.chat.title or "", event.chat.username or ""
+            )
+            safe_title = html.escape(title)
+            link_line = (
+                f"🔗 Ссылка: <a href='{link}'>Перейти в чат</a>"
+                if link
+                else "🔒 Ссылка недоступна (у бота нет прав админа)"
+            )
+            try:
+                await bot.send_message(
+                    ADMIN_ID,
+                    f"➕ <b>БОТА ДОБАВИЛИ В НОВУЮ ГРУППУ!</b>\n"
+                    f"<blockquote>"
+                    f"💬 Название: <b>{safe_title}</b>\n"
+                    f"🆔 ID: <code>{event.chat.id}</code>\n"
+                    f"{link_line}"
+                    f"</blockquote>",
+                    parse_mode="HTML",
+                    disable_web_page_preview=True,
+                )
+            except Exception:
+                pass
+    elif status in ("left", "kicked"):
+        db.execute("DELETE FROM bot_chats WHERE chat_id=%s", (event.chat.id,))
+
 class SubMiddleware(BaseMiddleware):
     async def __call__(self, handler, event, data):
         user = getattr(event, "from_user", None)
@@ -992,6 +1073,8 @@ class SubMiddleware(BaseMiddleware):
             return await handler(event, data)
 
         track_user_info(user)
+        if isinstance(event, Message):
+            track_chat_info(event.chat)
 
         # Регистрируем реферала сразу при переходе по ссылке и передаём флаг в cmd_start
         if isinstance(event, Message) and event.text and event.text.startswith("/start "):
@@ -1074,6 +1157,9 @@ def admin_inline_kb() -> InlineKeyboardMarkup:
         [
             InlineKeyboardButton(text="📝 Изменить правила", callback_data="adm|rules|0"),
             InlineKeyboardButton(text="📊 Статистика", callback_data="adm|stat|0"),
+        ],
+        [
+            InlineKeyboardButton(text="💬 Группы бота", callback_data="adm|chats|0"),
         ],
         [
             InlineKeyboardButton(text="🗑 Обнулить свой баланс", callback_data="adm|zero|0"),
@@ -1334,6 +1420,42 @@ async def cb_admin(c: CallbackQuery):
             f"</blockquote>",
             reply_markup=back_kb,
             parse_mode="HTML",
+        )
+    elif action == "chats":
+        await c.answer("⏳ Собираю ссылки на группы...")
+        rows = db.execute(
+            "SELECT chat_id, title, username FROM bot_chats ORDER BY title ASC LIMIT 40"
+        ).fetchall()
+
+        if not rows:
+            back_kb = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="⬅️ Назад в админку", callback_data="adm|home|0")]
+            ])
+            return await c.message.edit_text(
+                "💬 <b>ГРУППЫ БОТА</b>\n<blockquote>Бот пока не добавлен ни в одну группу.</blockquote>",
+                reply_markup=back_kb,
+                parse_mode="HTML",
+            )
+
+        lines = []
+        for idx, (c_id, c_title, c_uname) in enumerate(rows, 1):
+            title, link = await get_chat_link_and_title(c_id, c_title or "", c_uname or "")
+            safe_title = html.escape(title)
+            if link:
+                lines.append(f"{idx}. <a href='{link}'>{safe_title}</a> [<code>{c_id}</code>]")
+            else:
+                lines.append(f"{idx}. <b>{safe_title}</b> [<code>{c_id}</code>] — <i>нет прав на ссылку</i>")
+
+        back_kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🔄 Обновить список", callback_data="adm|chats|0")],
+            [InlineKeyboardButton(text="⬅️ Назад в админку", callback_data="adm|home|0")],
+        ])
+        await c.message.edit_text(
+            f"💬 <b>ГРУППЫ С БОТОМ (Всего: {len(rows)})</b>\n"
+            f"<blockquote>" + "\n".join(lines) + "</blockquote>",
+            reply_markup=back_kb,
+            parse_mode="HTML",
+            disable_web_page_preview=True,
         )
     elif action == "rules":
         ADMIN_WAIT_RULES.add(uid)
