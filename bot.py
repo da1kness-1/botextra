@@ -1002,22 +1002,37 @@ async def cmd_transfer(m: Message):
     )
 
 # ------------------- ПРОВЕРКА ПОДПИСКИ -------------------
-BOT_TRIGGERS = (
-    "/", "б", "баланс", "бонус", "удача", "магазин", "инвентарь", "инв",
-    "топ", "меню", "помощь", "правила", "реф", "друзья", "рефералы",
-    "админ", "мины", "джокер", "21", "блэкджек", "бж", "куб", "рул", "лог",
-    "казино", "краш", "ставка", "ст", "п ", "выдать", "забрать",
-    "себе", "безлимит", "вернутьлимит", "сброслимит",
+EXACT_TRIGGERS = {
+    "б", "баланс", "бонус", "удача", "магазин", "инвентарь", "инв",
+    "топ", "топ мира", "мировой топ", "топ чата", "меню", "помощь", "правила",
+    "реф", "друзья", "рефералы", "админ", "лог", "краш",
+    "безлимит", "вернутьлимит", "сброслимит",
+    "💵 баланс", "🎁 бонус", "🍀 удача", "🛒 магазин", "🎒 инвентарь",
+    "🏆 топ", "📋 меню", "👑 админ", "🌍 топ мира", "🤝 друзья",
+}
+
+PREFIX_TRIGGERS = (
+    "/", "мины ", "джокер ", "21 ", "блэкджек ", "бж ", "куб ", "рул ",
+    "казино ", "ставка ", "ст ", "п ", "выдать ", "забрать ",
+    "себе ", "удача ", "безлимит ", "вернутьлимит ", "сброслимит ",
     "дуэль", "лотерея", "лот",
-    "💵", "🎁", "🍀", "🛒", "🎒", "🏆", "📋", "👑", "🌍", "🤝",
 )
+
+# Антиспам для уведомлений о подписке: (chat_id, user_id) -> timestamp
+SUB_NOTIFY_COOLDOWN: dict[tuple[int, int], float] = {}
+SUB_COOLDOWN_SECONDS = 300    # 5 минут на игрока
+
+# Антиспам для уведомлений об отсутствии админки у бота: chat_id -> timestamp
+ADMIN_NOTIFY_COOLDOWN: dict[int, float] = {}
+ADMIN_COOLDOWN_SECONDS = 60   # 60 секунд на чат
 
 def is_bot_command(text: str) -> bool:
     if not text:
         return False
     t = text.strip().lower()
-    if t.startswith(BOT_TRIGGERS):
+    if t in EXACT_TRIGGERS or t.startswith(PREFIX_TRIGGERS):
         return True
+    # Проверка слитного перевода вида "п1000"
     if len(t) > 1 and t[0] == "п" and t[1:].lstrip().replace(" ", "").replace(".", "").replace(",", "").isdigit():
         return True
     return False
@@ -1044,6 +1059,8 @@ async def on_bot_chat_status(event):
         return
     status = event.new_chat_member.status
     if status in ("member", "administrator"):
+        if status == "administrator":
+            ADMIN_NOTIFY_COOLDOWN.pop(event.chat.id, None)
         track_chat_info(event.chat)
         if ADMIN_ID != 0:
             title, link = await get_chat_link_and_title(
@@ -1070,6 +1087,7 @@ async def on_bot_chat_status(event):
             except Exception:
                 pass
     elif status in ("left", "kicked"):
+        ADMIN_NOTIFY_COOLDOWN.pop(event.chat.id, None)
         db.execute("DELETE FROM bot_chats WHERE chat_id=%s", (event.chat.id,))
 
 class SubMiddleware(BaseMiddleware):
@@ -1082,7 +1100,6 @@ class SubMiddleware(BaseMiddleware):
         if isinstance(event, Message):
             track_chat_info(event.chat)
 
-        # Регистрируем реферала сразу при переходе по ссылке и передаём флаг в cmd_start
         if isinstance(event, Message) and event.text and event.text.startswith("/start "):
             arg = event.text.split(maxsplit=1)[1].strip()
             if arg.startswith("ref_") and arg[4:].isdigit():
@@ -1091,12 +1108,12 @@ class SubMiddleware(BaseMiddleware):
         if isinstance(event, CallbackQuery) and event.data == "check_sub":
             return await handler(event, data)
 
-        # В групповом чате проверяем подписку только если игрок вызывает команду бота
         if isinstance(event, Message) and event.chat.type != "private":
             if not is_bot_command(event.text):
                 return await handler(event, data)
 
-        # Проверка прав администратора у самого бота в группе
+        now = time.time()
+
         chat = event.chat if isinstance(event, Message) else (event.message.chat if isinstance(event, CallbackQuery) and event.message else None)
         if chat and chat.type in ("group", "supergroup"):
             try:
@@ -1104,7 +1121,13 @@ class SubMiddleware(BaseMiddleware):
                 if bot_member.status not in ("administrator", "creator"):
                     err_text = "❌ Я не могу писать без админки! Выдайте мне права администратора."
                     if isinstance(event, Message):
-                        await event.reply(err_text)
+                        if now - ADMIN_NOTIFY_COOLDOWN.get(chat.id, 0) >= ADMIN_COOLDOWN_SECONDS:
+                            if len(ADMIN_NOTIFY_COOLDOWN) > 5000:
+                                expired_adm = [cid for cid, ts in ADMIN_NOTIFY_COOLDOWN.items() if now - ts >= ADMIN_COOLDOWN_SECONDS]
+                                for cid in expired_adm:
+                                    ADMIN_NOTIFY_COOLDOWN.pop(cid, None)
+                            ADMIN_NOTIFY_COOLDOWN[chat.id] = now
+                            await event.reply(err_text)
                     elif isinstance(event, CallbackQuery):
                         await event.answer(err_text, show_alert=True)
                     return
@@ -1112,17 +1135,32 @@ class SubMiddleware(BaseMiddleware):
                 logging.warning(f"Ошибка проверки админки бота: {e}")
 
         if not await is_subscribed(user.id):
+            chat_id = chat.id if chat else user.id
+            key = (chat_id, user.id)
+
+            if len(SUB_NOTIFY_COOLDOWN) > 5000:
+                expired = [k for k, ts in SUB_NOTIFY_COOLDOWN.items() if now - ts >= SUB_COOLDOWN_SECONDS]
+                for k in expired:
+                    SUB_NOTIFY_COOLDOWN.pop(k, None)
+
             mention = html.escape(user.first_name or "Игрок")
             text = (
                 f"🔒 <b>ДОСТУП ОГРАНИЧЕН · {mention}</b>\n\n"
                 "Чтобы начать играть в бота, подпишись на наш новостной канал, "
                 "а затем нажми кнопку <b>«✅ Я подписался»</b>!"
             )
+
             if isinstance(event, Message):
+                if now - SUB_NOTIFY_COOLDOWN.get(key, 0) < SUB_COOLDOWN_SECONDS:
+                    return
+                SUB_NOTIFY_COOLDOWN[key] = now
                 await event.reply(text, reply_markup=sub_kb(), parse_mode="HTML")
+
             elif isinstance(event, CallbackQuery):
                 await event.answer("Сначала подпишись на канал! 📢", show_alert=True)
-                await event.message.answer(text, reply_markup=sub_kb(), parse_mode="HTML")
+                if now - SUB_NOTIFY_COOLDOWN.get(key, 0) >= SUB_COOLDOWN_SECONDS:
+                    SUB_NOTIFY_COOLDOWN[key] = now
+                    await event.message.answer(text, reply_markup=sub_kb(), parse_mode="HTML")
             return
 
         await check_and_reward_referral(user.id)
@@ -1134,6 +1172,8 @@ dp.callback_query.middleware(SubMiddleware())
 @dp.callback_query(F.data == "check_sub")
 async def cb_check_sub(c: CallbackQuery):
     if await is_subscribed(c.from_user.id):
+        chat_id = c.message.chat.id if c.message else c.from_user.id
+        SUB_NOTIFY_COOLDOWN.pop((chat_id, c.from_user.id), None)
         await c.answer("Спасибо за подписку! Доступ открыт 🎉", show_alert=True)
         try:
             await c.message.delete()
