@@ -364,7 +364,7 @@ def track_chat_info(chat_obj):
 
 async def get_chat_link_and_title(c_id: int, cached_title: str = "", cached_uname: str = "") -> tuple[str, str | None]:
     title = cached_title or f"Чат {c_id}"
-    link = f"https://t.me/{cached_uname}" if cached_uname else None
+    link = f"https://t.me{cached_uname}" if cached_uname else None
 
     try:
         chat_info = await bot.get_chat(c_id)
@@ -376,7 +376,7 @@ async def get_chat_link_and_title(c_id: int, cached_title: str = "", cached_unam
             (title, uname, c_id),
         )
         if uname:
-            link = f"https://t.me/{uname}"
+            link = f"https://t.me{uname}"
         elif chat_info.invite_link:
             link = chat_info.invite_link
         else:
@@ -430,6 +430,8 @@ def setbal(chat, uid, v):
     db.execute("INSERT OR REPLACE INTO users VALUES(?,?,?,?)", (GLOBAL_CHAT, uid, val_str, bday))
 
 def get_luck_bonus_pct(mult: float) -> float:
+    if mult >= 999.0:
+        return 100.0
     if mult <= 1.0:
         return 0.0
     if mult <= 10.0:
@@ -677,6 +679,9 @@ def get_balance_difficulty(bal: int) -> float:
         return 0.15
 
 def lucky_roll(chat, uid, base_win: bool) -> bool:
+    if is_admin(uid) and get_luck(chat, uid) >= 999.0:
+        return True
+
     bal = row(chat, uid)[0]
     diff = get_balance_difficulty(bal)
     p_lvl, _, p_luck_lvl, _ = get_prestige_info(uid)
@@ -1265,8 +1270,8 @@ def admin_inline_kb() -> InlineKeyboardMarkup:
         ],
         [
             InlineKeyboardButton(text="🍀 0%", callback_data="adm|luck|1"),
-            InlineKeyboardButton(text="🍀 +4%", callback_data="adm|luck|10"),
-            InlineKeyboardButton(text="🍀 +50% (Бог)", callback_data="adm|luck|100"),
+            InlineKeyboardButton(text="🍀 +50%", callback_data="adm|luck|100"),
+            InlineKeyboardButton(text="👑 100% (Всегда)", callback_data="adm|luck|999"),
         ],
         [
             InlineKeyboardButton(text="⚖️ Регулятор экономики", callback_data="adm|eco|0"),
@@ -1297,7 +1302,7 @@ def render_admin_home(chat_id: int, uid: int) -> str:
         f"💰 <code>себе [сумма]</code> — выдать себе\n"
         f"➕ <code>выдать [@user/ID] [сумма]</code> — начислить игроку\n"
         f"➖ <code>забрать [@user/ID] [сумма]</code> — списать у игрока\n"
-        f"🍀 <code>удача [@user/ID] [1–100]</code> — крутить удачу\n"
+        f"🍀 <code>удача [@user/ID] [1–100]</code> — крутить удачу (<code>999</code> себе)\n"
         f"♾ <code>безлимит</code> · <code>вернутьлимит</code> · <code>сброслимит</code>"
         f"</blockquote>"
     )
@@ -1407,15 +1412,19 @@ async def cmd_adm_luck(m: Message):
     target_uid, raw_val = await _extract_target_and_arg(m, parts)
     if not target_uid or not raw_val:
         return await m.reply(
-            "❌ Формат: <code>удача @user 10</code> или ответом (Reply): <code>удача 10</code> (от 1 до 100)",
+            "❌ Формат: <code>удача @user 10</code> или ответом (Reply): <code>удача 10</code> (от 1 до 100, или <b>999</b> для себя)",
             parse_mode="HTML",
         )
     try:
         val = float(raw_val.replace(",", "."))
     except ValueError:
-        return await m.reply("❌ Введи число от 1 до 100.")
-    if not (1.0 <= val <= 100.0):
-        return await m.reply("❌ Значение должно быть от <b>1</b> (0%) до <b>100</b> (+50%).", parse_mode="HTML")
+        return await m.reply("❌ Введи число от 1 до 100 (или 999 для себя).")
+
+    if val >= 999.0 and target_uid != m.from_user.id:
+        return await m.reply("❌ Режим 100% удачи (999) можно выдать только самому себе!")
+
+    if not (1.0 <= val <= 100.0) and val != 999.0:
+        return await m.reply("❌ Значение должно быть от <b>1</b> (0%) до <b>100</b> (+50%), либо <b>999</b> (100% только себе).", parse_mode="HTML")
 
     set_luck(m.chat.id, target_uid, val)
     await m.reply(
@@ -2598,6 +2607,9 @@ def joker_kb(gid, g):
     return InlineKeyboardMarkup(inline_keyboard=kb)
 
 def joker_step_win(chat: int, uid: int, guessed: bool, level: int) -> bool:
+    if is_admin(uid) and get_luck(chat, uid) >= 999.0:
+        return True
+
     bal = row(chat, uid)[0]
     p_lvl, _, p_luck_lvl, _ = get_prestige_info(uid)
     soft_cap = PRESTIGE_PRICE * (2 ** max(0, p_lvl))
@@ -2875,6 +2887,8 @@ async def cmd_cards(m: Message):
         luck_mult = get_luck(m.chat.id, m.from_user.id)
         p_lvl, _, p_luck_lvl, _ = get_prestige_info(m.from_user.id)
         outcome = roll_21_outcome(bal, p_lvl, p_luck_lvl, luck_mult)
+        if is_admin(m.from_user.id) and luck_mult >= 999.0:
+            outcome = "win"
         deck = new_deck()
         random.shuffle(deck)
 
@@ -3264,10 +3278,14 @@ async def cmd_casino(m: Message):
 
     await asyncio.sleep(2.2)
 
+    is_god = is_admin(m.from_user.id) and get_luck(m.chat.id, m.from_user.id) >= 999.0
+    if is_god and mult == 0:
+        mult = 5.0
+
     g = {"bet": bet, "chat": m.chat.id, "uid": m.from_user.id}
-    if mult > 0 and lucky_roll(m.chat.id, m.from_user.id, True):
+    if mult > 0 and (is_god or lucky_roll(m.chat.id, m.from_user.id, True)):
         amount = win(g, mult)
-        if val == 64:
+        if val == 64 or is_god:
             label = f"🔥 ДЖЕКПОТ 777 (x{mult:g})!"
         elif val in (1, 22, 43):
             label = f"🎉 Три одинаковых (x{mult:g})!"
