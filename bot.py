@@ -568,7 +568,6 @@ async def check_and_reward_referral(uid: int):
             f"</blockquote>",
             parse_mode="HTML",
         )
-    except Exception:
 
 # ------------------- общие (Часть 1: Клавиатуры, меню и игровые помощники) -------------------
 GAMES = {}
