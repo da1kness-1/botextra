@@ -1005,6 +1005,24 @@ async def cmd_transfer(m: Message):
         parse_mode="HTML",
     )
 
+# ------------------- быстрое меню на / -------------------
+
+async def setup_bot_commands():
+    commands = [
+        BotCommand(command="start", description="📋 Главное меню и список игр"),
+        BotCommand(command="balance", description="💵 Проверить баланс, удачу и лимит"),
+        BotCommand(command="duel", description="⚔️ Дуэль 1 на 1 или русская рулетка (напр. /duel 1000)"),
+        BotCommand(command="lottery", description="🎟 Запустить лотерею чата (напр. /lottery 1000)"),
+        BotCommand(command="crash", description="🚀 Запустить общий полёт Краш"),
+        BotCommand(command="shop", description="🛒 Магазин кейсов, титулов и перерождения"),
+        BotCommand(command="inv", description="🎒 Инвентарь титулов и званий"),
+        BotCommand(command="ref", description="🤝 Пригласить друзей и получить бонус"),
+        BotCommand(command="bonus", description="🎁 Забрать ежедневный бонус"),
+        BotCommand(command="top", description="🏆 Топ богачей чата"),
+        BotCommand(command="help", description="ℹ️ Правила и команды"),
+    ]
+    await bot.set_my_commands(commands)
+
 
 # ------------------- ПРОВЕРКА ПОДПИСКИ -------------------
 EXACT_TRIGGERS = {
