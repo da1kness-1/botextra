@@ -376,7 +376,7 @@ async def get_chat_link_and_title(c_id: int, cached_title: str = "", cached_unam
             (title, uname, c_id),
         )
         if uname:
-            link = f"https://t.me{uname}"
+            link = f"https://t.me/{uname}"
         elif chat_info.invite_link:
             link = chat_info.invite_link
         else:
