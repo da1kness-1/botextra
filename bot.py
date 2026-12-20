@@ -1,4 +1,5 @@
 import os, random, datetime, logging, asyncio, html, time, threading, psycopg2
+from psycopg2 import pool
 from decimal import Decimal, getcontext
 from aiogram import Bot, Dispatcher, F, BaseMiddleware
 from aiogram.types import (
@@ -20,12 +21,13 @@ logging.getLogger("aiohttp").setLevel(logging.WARNING)
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 WEBHOOK_URL = os.environ.get("WEBHOOK_URL", "").rstrip("/")
+WEBHOOK_SECRET = os.environ.get("WEBHOOK_SECRET", "super_secret_token_12345")
 PORT = int(os.environ.get("PORT", 8080))
 ADMIN_ID = int(os.environ.get("ADMIN_ID", 0))
 DAILY_TRANSFER_LIMIT = 10
 MAX_TRANSFER_AMOUNT = 50_000_000  # 50 млн за один перевод
 CHANNEL_ID = "@extracoinbott"
-CHANNEL_URL = "https://t.me/extracoinbott"
+CHANNEL_URL = "https://t.me"
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
@@ -41,11 +43,13 @@ DATABASE_URL = os.environ["DATABASE_URL"].strip()
 class PGWrapper:
     def __init__(self, url: str):
         self.url = url
-        self.conn = None
+        self.db_pool = None
+        self._init_pool()
+
+    def _init_pool(self):
         for attempt in range(5):
             try:
-                self.conn = psycopg2.connect(self.url, connect_timeout=15)
-                self.conn.autocommit = True
+                self.db_pool = pool.ThreadedConnectionPool(1, 10, self.url, connect_timeout=15)
                 break
             except Exception as e:
                 logging.warning(f"Ожидание пробуждения БД Neon (попытка {attempt + 1}/5): {e}")
@@ -65,16 +69,34 @@ class PGWrapper:
         elif "INSERT OR REPLACE INTO settings" in pg_sql:
             pg_sql = "INSERT INTO settings (key, val) VALUES (%s, %s) ON CONFLICT (key) DO UPDATE SET val = EXCLUDED.val"
 
-        try:
-            cur = self.conn.cursor()
-            cur.execute(pg_sql, params)
-            return cur
-        except (psycopg2.OperationalError, psycopg2.InterfaceError):
-            self.conn = psycopg2.connect(self.url, connect_timeout=15)
-            self.conn.autocommit = True
-            cur = self.conn.cursor()
-            cur.execute(pg_sql, params)
-            return cur
+        for attempt in range(3):
+            conn = None
+            try:
+                if not self.db_pool:
+                    self._init_pool()
+                conn = self.db_pool.getconn()
+                conn.autocommit = True
+                cur = conn.cursor()
+                cur.execute(pg_sql, params)
+                self.db_pool.putconn(conn)
+                return cur
+            except (psycopg2.OperationalError, psycopg2.InterfaceError) as e:
+                logging.warning(f"Сбой соединения с БД (попытка {attempt + 1}/3): {e}")
+                if conn:
+                    try:
+                        self.db_pool.putconn(conn, close=True)
+                    except Exception:
+                        pass
+                if attempt == 2:
+                    raise
+                time.sleep(1.5)
+            except Exception:
+                if conn:
+                    try:
+                        self.db_pool.putconn(conn)
+                    except Exception:
+                        pass
+                raise
 
     def commit(self):
         pass
@@ -342,7 +364,7 @@ def track_chat_info(chat_obj):
 
 async def get_chat_link_and_title(c_id: int, cached_title: str = "", cached_uname: str = "") -> tuple[str, str | None]:
     title = cached_title or f"Чат {c_id}"
-    link = f"https://t.me/{cached_uname}" if cached_uname else None
+    link = f"https://t.me{cached_uname}" if cached_uname else None
 
     try:
         chat_info = await bot.get_chat(c_id)
@@ -354,7 +376,7 @@ async def get_chat_link_and_title(c_id: int, cached_title: str = "", cached_unam
             (title, uname, c_id),
         )
         if uname:
-            link = f"https://t.me/{uname}"
+            link = f"https://t.me{uname}"
         elif chat_info.invite_link:
             link = chat_info.invite_link
         else:
@@ -885,7 +907,6 @@ async def cmd_bonus(m: Message):
         f"</blockquote>",
         parse_mode="HTML",
     )
-
 def luck_kb(uid: int, price: int | None) -> InlineKeyboardMarkup | None:
     if price is None:
         return None
@@ -973,27 +994,29 @@ async def cmd_transfer(m: Message):
             parse_mode="HTML",
         )
 
-    async with get_user_lock(sender.id):
-        chat = m.chat.id
-        bal = row(chat, sender.id)[0]
-        if bal < amount:
-            return await m.reply(f"❌ Не хватает 💵. Твой баланс: <b>{fmt_num(bal)} 💵</b>", parse_mode="HTML")
+    first_id, second_id = sorted([sender.id, target.id])
+    async with get_user_lock(first_id):
+        async with get_user_lock(second_id):
+            chat = m.chat.id
+            bal = row(chat, sender.id)[0]
+            if bal < amount:
+                return await m.reply(f"❌ Не хватает 💵. Твой баланс: <b>{fmt_num(bal)} 💵</b>", parse_mode="HTML")
 
-        _, _, extra_lim = get_shop_profile(sender.id)
-        _, sent, unlimited = get_transfer_info(chat, sender.id)
-        total_lim = DAILY_TRANSFER_LIMIT + extra_lim
+            _, _, extra_lim = get_shop_profile(sender.id)
+            _, sent, unlimited = get_transfer_info(chat, sender.id)
+            total_lim = DAILY_TRANSFER_LIMIT + extra_lim
 
-        if not unlimited and (sent + 1) > total_lim:
-            return await m.reply(
-                f"❌ Превышен дневной лимит переводов ({total_lim} в день)!\n"
-                f"Доступно сегодня: <b>0 переводов</b> (расширить можно в <code>магазин</code>).",
-                parse_mode="HTML",
-            )
+            if not unlimited and (sent + 1) > total_lim:
+                return await m.reply(
+                    f"❌ Превышен дневной лимит переводов ({total_lim} в день)!\n"
+                    f"Доступно сегодня: <b>0 переводов</b> (расширить можно в <code>магазин</code>).",
+                    parse_mode="HTML",
+                )
 
-        setbal(chat, sender.id, bal - amount)
-        setbal(chat, target.id, row(chat, target.id)[0] + amount)
-        if not unlimited:
-            add_transfer_sent(chat, sender.id, 1)
+            setbal(chat, sender.id, bal - amount)
+            setbal(chat, target.id, row(chat, target.id)[0] + amount)
+            if not unlimited:
+                add_transfer_sent(chat, sender.id, 1)
 
     await m.reply(
         f"💸 <b>ПЕРЕВОД ВЫПОЛНЕН</b>\n"
@@ -1299,9 +1322,13 @@ def render_admin_home(chat_id: int, uid: int) -> str:
 
 def parse_human_amount(text: str) -> int | None:
     t = text.strip().lower().replace(" ", "").replace(",", ".")
+    if len(t) > 40:
+        return None
     for suf, mult in sorted(UNIT_MAP.items(), key=lambda x: -len(x[0])):
         if t.endswith(suf):
             num_part = t[:-len(suf)]
+            if len(num_part) > 15:
+                return None
             try:
                 val = Decimal(num_part) * Decimal(mult)
                 return int(val) if val >= 0 else None
@@ -3527,10 +3554,13 @@ async def cmd_crash_multi(m: Message):
     }
     CRASH_LOBBIES[chat_id] = lobby
 
-    msg = await m.answer(render_crash_lobby(lobby, 15), reply_markup=crash_lobby_kb(chat_id), parse_mode="HTML")
-    lobby["msg"] = msg
-
-    asyncio.create_task(_run_crash_round(chat_id, lobby))
+    try:
+        msg = await m.answer(render_crash_lobby(lobby, 15), reply_markup=crash_lobby_kb(chat_id), parse_mode="HTML")
+        lobby["msg"] = msg
+        asyncio.create_task(_run_crash_round(chat_id, lobby))
+    except Exception as e:
+        CRASH_LOBBIES.pop(chat_id, None)
+        logging.error(f"Не удалось запустить Краш в чате {chat_id}: {e}")
 
 @dp.callback_query(F.data.startswith("crj|"))
 async def cb_crash_quick_join(c: CallbackQuery):
@@ -4045,23 +4075,30 @@ async def cmd_lottery_start(m: Message):
     uid = m.from_user.id
 
     async with get_user_lock(uid):
+        if chat_id in CHAT_LOTTERIES:
+            return await m.answer("⏳ В этом чате уже идёт розыгрыш!")
         if not await check_bet(m, price):
             return
         spend(m, price)
 
-    lot = {
-        "chat": chat_id,
-        "price": price,
-        "sec_left": 60,
-        "players": {uid: m.from_user.first_name or "Игрок"},
-        "msg": None,
-        "ended": False,
-    }
-    CHAT_LOTTERIES[chat_id] = lot
+        lot = {
+            "chat": chat_id,
+            "price": price,
+            "sec_left": 60,
+            "players": {uid: m.from_user.first_name or "Игрок"},
+            "msg": None,
+            "ended": False,
+        }
+        CHAT_LOTTERIES[chat_id] = lot
 
-    msg = await m.answer(render_lottery_text(lot, 60), reply_markup=lottery_kb(chat_id, price), parse_mode="HTML")
-    lot["msg"] = msg
-    asyncio.create_task(_run_chat_lottery(chat_id, lot))
+    try:
+        msg = await m.answer(render_lottery_text(lot, 60), reply_markup=lottery_kb(chat_id, price), parse_mode="HTML")
+        lot["msg"] = msg
+        asyncio.create_task(_run_chat_lottery(chat_id, lot))
+    except Exception as e:
+        CHAT_LOTTERIES.pop(chat_id, None)
+        setbal(chat_id, uid, row(chat_id, uid)[0] + price)
+        logging.error(f"Не удалось запустить Лотерею в чате {chat_id}: {e}")
 
 @dp.callback_query(F.data.startswith("lot_buy|"))
 async def cb_lottery_buy(c: CallbackQuery):
@@ -4213,6 +4250,8 @@ async def _process_update_bg(data: dict):
         logging.warning("update error: %s", e)
 
 async def webhook_handler(request: web.Request):
+    if request.headers.get("X-Telegram-Bot-Api-Secret-Token") != WEBHOOK_SECRET:
+        return web.Response(status=403, text="Forbidden")
     data = await request.json()
     asyncio.create_task(_process_update_bg(data))
     return web.Response(text="ok")
@@ -4229,7 +4268,7 @@ async def start_webhook():
     site = web.TCPSite(runner, "0.0.0.0", PORT)
     await site.start()
     await setup_bot_commands()
-    await bot.set_webhook(f"{WEBHOOK_URL}/webhook")
+    await bot.set_webhook(f"{WEBHOOK_URL}/webhook", secret_token=WEBHOOK_SECRET)
     logging.info("webhook set: %s/webhook", WEBHOOK_URL)
 
 async def main():
