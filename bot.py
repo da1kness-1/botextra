@@ -2496,7 +2496,7 @@ async def cb_mines(c: CallbackQuery):
     try:
         if g["board"][idx] == -1 and lucky_roll(g["chat"], g["uid"], False):
             safe_cells = [i for i in range(25) if i not in g["opened"] and g["board"][i] == 0]
-            if len(safe_cells) > 1:
+            if len(safe_cells) >= 1:
                 swap = random.choice(safe_cells)
                 g["board"][idx], g["board"][swap] = 0, -1
 
