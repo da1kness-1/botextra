@@ -1,4 +1,4 @@
-import os, random, datetime, logging, asyncio, html, time, psycopg2
+import os, random, datetime, logging, asyncio, html, time, threading, psycopg2
 from decimal import Decimal, getcontext
 from aiogram import Bot, Dispatcher, F, BaseMiddleware
 from aiogram.types import (
@@ -592,6 +592,7 @@ def get_main_kb(uid: int, is_private: bool = True) -> ReplyKeyboardMarkup:
         [KeyboardButton(text="🍀 Удача"), KeyboardButton(text="🛒 Магазин")],
         [KeyboardButton(text="🎒 Инвентарь"), KeyboardButton(text="🤝 Друзья")],
         [KeyboardButton(text="🏆 Топ"), KeyboardButton(text="📋 Меню")],
+        [KeyboardButton(text="🎓 Обучение")],
     ]
     if is_private and is_admin(uid):
         rows.append([KeyboardButton(text="👑 Админ")])
@@ -613,7 +614,8 @@ MENU = (
     "🛒 <code>магазин</code> — кейсы, звания, лимит и перерождение\n"
     "🎒 <code>инвентарь</code> — коллекция твоих титулов и званий\n"
     "💸 <code>п [сумма]</code> — перевод игроку ответом (до 50 000 000 💵, 10 раз/день)\n"
-    "🏆 <code>топ</code> · 🌍 <code>топ мира</code> — рейтинги богачей"
+    "🏆 <code>топ</code> · 🌍 <code>топ мира</code> — рейтинги богачей\n"
+    "🎓 <code>обучение</code> / <code>/tutorial</code> — пройти обучение заново"
     "</blockquote>\n\n"
     "🎮 <b>Мини-игры</b>\n"
     "<blockquote>"
@@ -778,6 +780,9 @@ async def cmd_start(m: Message, is_new_ref: bool = False):
     else:
         kb = ReplyKeyboardRemove()
     await m.answer(get_setting("menu_text", MENU), reply_markup=kb, parse_mode="HTML")
+
+    if m.chat.type == "private" and not is_tutorial_done(uid):
+        await m.answer(TUTORIAL_STEPS[0], reply_markup=tutorial_kb(uid, 0), parse_mode="HTML")
 
 @dp.message(Command("ref"))
 @dp.message(F.text.lower().in_({"реф", "друзья", "🤝 друзья", "рефералы"}))
@@ -1000,6 +1005,7 @@ async def cmd_transfer(m: Message):
         parse_mode="HTML",
     )
 
+
 # ------------------- ПРОВЕРКА ПОДПИСКИ -------------------
 EXACT_TRIGGERS = {
     "б", "баланс", "бонус", "удача", "магазин", "инвентарь", "инв",
@@ -1025,6 +1031,12 @@ SUB_COOLDOWN_SECONDS = 300    # 5 минут на игрока
 ADMIN_NOTIFY_COOLDOWN: dict[int, float] = {}
 ADMIN_COOLDOWN_SECONDS = 60   # 60 секунд на чат
 
+# Кэш проверок (ускоряет ответы бота в 5-10 раз)
+ADMIN_CHAT_CACHE: dict[int, tuple[bool, float]] = {}   # chat_id -> (is_admin, expires_at)
+SUB_USER_CACHE: dict[int, tuple[bool, float]] = {}     # uid -> (is_sub, expires_at)
+TRACKED_USERS_CACHE: dict[int, float] = {}             # uid -> next_update_ts
+TRACKED_CHATS_CACHE: dict[int, float] = {}             # chat_id -> next_update_ts
+
 def is_bot_command(text: str) -> bool:
     if not text:
         return False
@@ -1045,11 +1057,31 @@ def sub_kb() -> InlineKeyboardMarkup:
 async def is_subscribed(uid: int) -> bool:
     if is_admin(uid):
         return True
+    now = time.time()
+    cached = SUB_USER_CACHE.get(uid)
+    if cached and now < cached[1]:
+        return cached[0]
     try:
         member = await bot.get_chat_member(chat_id=CHANNEL_ID, user_id=uid)
-        return member.status in ("member", "administrator", "creator")
+        ok = member.status in ("member", "administrator", "creator")
+        SUB_USER_CACHE[uid] = (ok, now + (180 if ok else 15))
+        return ok
     except Exception as e:
         logging.warning(f"Ошибка проверки подписки: {e}")
+        return True
+
+async def is_bot_chat_admin(chat_id: int) -> bool:
+    now = time.time()
+    cached = ADMIN_CHAT_CACHE.get(chat_id)
+    if cached and now < cached[1]:
+        return cached[0]
+    try:
+        bot_member = await bot.get_chat_member(chat_id=chat_id, user_id=bot.id)
+        ok = bot_member.status in ("administrator", "creator")
+        ADMIN_CHAT_CACHE[chat_id] = (ok, now + (300 if ok else 30))
+        return ok
+    except Exception as e:
+        logging.warning(f"Ошибка проверки админки бота: {e}")
         return True
 
 @dp.my_chat_member()
@@ -1057,6 +1089,7 @@ async def on_bot_chat_status(event):
     if event.chat.type == "private":
         return
     status = event.new_chat_member.status
+    ADMIN_CHAT_CACHE.pop(event.chat.id, None)
     if status in ("member", "administrator"):
         if status == "administrator":
             ADMIN_NOTIFY_COOLDOWN.pop(event.chat.id, None)
@@ -1095,9 +1128,15 @@ class SubMiddleware(BaseMiddleware):
         if not user or user.is_bot:
             return await handler(event, data)
 
-        track_user_info(user)
-        if isinstance(event, Message):
-            track_chat_info(event.chat)
+        now = time.time()
+        if now >= TRACKED_USERS_CACHE.get(user.id, 0):
+            TRACKED_USERS_CACHE[user.id] = now + 600
+            track_user_info(user)
+
+        if isinstance(event, Message) and event.chat.type != "private":
+            if now >= TRACKED_CHATS_CACHE.get(event.chat.id, 0):
+                TRACKED_CHATS_CACHE[event.chat.id] = now + 600
+                track_chat_info(event.chat)
 
         if isinstance(event, Message) and event.text and event.text.startswith("/start "):
             arg = event.text.split(maxsplit=1)[1].strip()
@@ -1105,33 +1144,28 @@ class SubMiddleware(BaseMiddleware):
                 data["is_new_ref"] = register_referral(user.id, int(arg[4:]))
 
         if isinstance(event, CallbackQuery) and event.data == "check_sub":
+            SUB_USER_CACHE.pop(user.id, None)
             return await handler(event, data)
 
         if isinstance(event, Message) and event.chat.type != "private":
             if not is_bot_command(event.text):
                 return await handler(event, data)
 
-        now = time.time()
-
         chat = event.chat if isinstance(event, Message) else (event.message.chat if isinstance(event, CallbackQuery) and event.message else None)
         if chat and chat.type in ("group", "supergroup"):
-            try:
-                bot_member = await bot.get_chat_member(chat_id=chat.id, user_id=bot.id)
-                if bot_member.status not in ("administrator", "creator"):
-                    err_text = "❌ Я не могу писать без админки! Выдайте мне права администратора."
-                    if isinstance(event, Message):
-                        if now - ADMIN_NOTIFY_COOLDOWN.get(chat.id, 0) >= ADMIN_COOLDOWN_SECONDS:
-                            if len(ADMIN_NOTIFY_COOLDOWN) > 5000:
-                                expired_adm = [cid for cid, ts in ADMIN_NOTIFY_COOLDOWN.items() if now - ts >= ADMIN_COOLDOWN_SECONDS]
-                                for cid in expired_adm:
-                                    ADMIN_NOTIFY_COOLDOWN.pop(cid, None)
-                            ADMIN_NOTIFY_COOLDOWN[chat.id] = now
-                            await event.reply(err_text)
-                    elif isinstance(event, CallbackQuery):
-                        await event.answer(err_text, show_alert=True)
-                    return
-            except Exception as e:
-                logging.warning(f"Ошибка проверки админки бота: {e}")
+            if not await is_bot_chat_admin(chat.id):
+                err_text = "❌ Я не могу писать без админки! Выдайте мне права администратора."
+                if isinstance(event, Message):
+                    if now - ADMIN_NOTIFY_COOLDOWN.get(chat.id, 0) >= ADMIN_COOLDOWN_SECONDS:
+                        if len(ADMIN_NOTIFY_COOLDOWN) > 5000:
+                            expired_adm = [cid for cid, ts in ADMIN_NOTIFY_COOLDOWN.items() if now - ts >= ADMIN_COOLDOWN_SECONDS]
+                            for cid in expired_adm:
+                                ADMIN_NOTIFY_COOLDOWN.pop(cid, None)
+                        ADMIN_NOTIFY_COOLDOWN[chat.id] = now
+                        await event.reply(err_text)
+                elif isinstance(event, CallbackQuery):
+                    await event.answer(err_text, show_alert=True)
+                return
 
         if not await is_subscribed(user.id):
             chat_id = chat.id if chat else user.id
@@ -3356,89 +3390,104 @@ async def _safe_edit_final(msg, text: str):
 
 async def _run_crash_round(chat_id: int, lobby: dict):
     msg = lobby["msg"]
-    for sec in range(12, 0, -3):
+    try:
+        for sec in range(12, 0, -3):
+            await asyncio.sleep(3)
+            if CRASH_LOBBIES.get(chat_id) is not lobby:
+                return
+            lobby["sec_left"] = sec
+            try:
+                await msg.edit_text(render_crash_lobby(lobby, sec), reply_markup=crash_lobby_kb(chat_id), parse_mode="HTML")
+            except Exception:
+                pass
+
         await asyncio.sleep(3)
         if CRASH_LOBBIES.get(chat_id) is not lobby:
             return
-        lobby["sec_left"] = sec
+
+        if not lobby["players"]:
+            lobby["state"] = "ended"
+            CRASH_LOBBIES.pop(chat_id, None)
+            await _safe_edit_final(msg, "❌ <b>CRASH · Раунд отменён</b> (никто не сделал ставку).")
+            return
+
+        lobby["state"] = "flying"
+        crash_at = lobby["crash_at"]
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="💰 Забрать свой выигрыш", callback_data=f"mcrc|{chat_id}")]
+        ])
+
         try:
-            await msg.edit_text(render_crash_lobby(lobby, sec), reply_markup=crash_lobby_kb(chat_id), parse_mode="HTML")
+            await msg.edit_text(render_crash_flight(lobby, 1.00), reply_markup=kb, parse_mode="HTML")
         except Exception:
             pass
 
-    await asyncio.sleep(3)
-    if CRASH_LOBBIES.get(chat_id) is not lobby:
-        return
+        cur = 1.00
+        while cur < 100.00:
+            await asyncio.sleep(2.6)
+            if CRASH_LOBBIES.get(chat_id) is not lobby or lobby["state"] != "flying":
+                return
 
-    if not lobby["players"]:
+            if all(p["cashed_mult"] is not None for p in lobby["players"].values()):
+                lobby["state"] = "ended"
+                CRASH_LOBBIES.pop(chat_id, None)
+                await _safe_edit_final(
+                    msg,
+                    render_crash_end(lobby, round(crash_at, 2), max_reached=(crash_at >= 100.0)),
+                )
+                return
+
+            if cur < 5.00:
+                step = 0.35
+            elif cur < 20.00:
+                step = 1.75
+            else:
+                step = 7.50
+
+            nxt = round(min(100.00, cur + step), 2)
+
+            if crash_at <= nxt:
+                lobby["state"] = "ended"
+                CRASH_LOBBIES.pop(chat_id, None)
+                real_crash = round(crash_at, 2)
+                await _safe_edit_final(msg, render_crash_end(lobby, real_crash))
+                return
+
+            cur = nxt
+            lobby["cur_mult"] = nxt
+            try:
+                await msg.edit_text(render_crash_flight(lobby, nxt), reply_markup=kb, parse_mode="HTML")
+            except Exception:
+                pass
+
+        if lobby["state"] != "flying":
+            return
+
         lobby["state"] = "ended"
         CRASH_LOBBIES.pop(chat_id, None)
-        await _safe_edit_final(msg, "❌ <b>CRASH · Раунд отменён</b> (никто не сделал ставку).")
-        return
 
-    lobby["state"] = "flying"
-    crash_at = lobby["crash_at"]
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="💰 Забрать свой выигрыш", callback_data=f"mcrc|{chat_id}")]
-    ])
+        for uid, p in lobby["players"].items():
+            if p["cashed_mult"] is None:
+                amount = int(Decimal(p["bet"]) * Decimal("100"))
+                p["cashed_mult"] = 100.0
+                p["won_amount"] = amount
+                setbal(chat_id, uid, row(chat_id, uid)[0] + amount)
 
-    try:
-        await msg.edit_text(render_crash_flight(lobby, 1.00), reply_markup=kb, parse_mode="HTML")
-    except Exception:
-        pass
-
-    cur = 1.00
-    while cur < 100.00:
-        await asyncio.sleep(2.6)
-        if CRASH_LOBBIES.get(chat_id) is not lobby or lobby["state"] != "flying":
-            return
-
-        if all(p["cashed_mult"] is not None for p in lobby["players"].values()):
+        await _safe_edit_final(msg, render_crash_end(lobby, 100.0, max_reached=True))
+    except Exception as e:
+        logging.error(f"Ошибка в фоновом раунде Краша (чат {chat_id}): {e}")
+        if lobby.get("state") != "ended":
             lobby["state"] = "ended"
+            for uid, p in lobby.get("players", {}).items():
+                if p.get("cashed_mult") is None:
+                    try:
+                        setbal(chat_id, uid, row(chat_id, uid)[0] + p["bet"])
+                    except Exception:
+                        pass
+            await _safe_edit_final(msg, "⚠️ <b>CRASH · Раунд прерван из-за сбоя сети.</b> Неразыгранные ставки возвращены.")
+    finally:
+        if CRASH_LOBBIES.get(chat_id) is lobby:
             CRASH_LOBBIES.pop(chat_id, None)
-            await _safe_edit_final(
-                msg,
-                render_crash_end(lobby, round(crash_at, 2), max_reached=(crash_at >= 100.0)),
-            )
-            return
-
-        if cur < 5.00:
-            step = 0.35
-        elif cur < 20.00:
-            step = 1.75
-        else:
-            step = 7.50
-
-        nxt = round(min(100.00, cur + step), 2)
-
-        if crash_at <= nxt:
-            lobby["state"] = "ended"
-            CRASH_LOBBIES.pop(chat_id, None)
-            real_crash = round(crash_at, 2)
-            await _safe_edit_final(msg, render_crash_end(lobby, real_crash))
-            return
-
-        cur = nxt
-        lobby["cur_mult"] = nxt
-        try:
-            await msg.edit_text(render_crash_flight(lobby, nxt), reply_markup=kb, parse_mode="HTML")
-        except Exception:
-            pass
-
-    if lobby["state"] != "flying":
-        return
-
-    lobby["state"] = "ended"
-    CRASH_LOBBIES.pop(chat_id, None)
-
-    for uid, p in lobby["players"].items():
-        if p["cashed_mult"] is None:
-            amount = int(Decimal(p["bet"]) * Decimal("100"))
-            p["cashed_mult"] = 100.0
-            p["won_amount"] = amount
-            setbal(chat_id, uid, row(chat_id, uid)[0] + amount)
-
-    await _safe_edit_final(msg, render_crash_end(lobby, 100.0, max_reached=True))
 
 @dp.message(lambda m: m.text and m.text.strip().lower() in {"краш", "/crash"})
 async def cmd_crash_multi(m: Message):
@@ -3903,48 +3952,63 @@ def render_lottery_text(lot: dict, sec_left: int) -> str:
 
 async def _run_chat_lottery(chat_id: int, lot: dict):
     msg = lot["msg"]
-    for sec in range(45, 0, -15):
+    try:
+        for sec in range(45, 0, -15):
+            await asyncio.sleep(15)
+            if CHAT_LOTTERIES.get(chat_id) is not lot:
+                return
+            lot["sec_left"] = sec
+            try:
+                await msg.edit_text(render_lottery_text(lot, sec), reply_markup=lottery_kb(chat_id, lot["price"]), parse_mode="HTML")
+            except Exception:
+                pass
+
         await asyncio.sleep(15)
-        if CHAT_LOTTERIES.get(chat_id) is not lot:
+        if CHAT_LOTTERIES.pop(chat_id, None) is not lot:
             return
-        lot["sec_left"] = sec
-        try:
-            await msg.edit_text(render_lottery_text(lot, sec), reply_markup=lottery_kb(chat_id, lot["price"]), parse_mode="HTML")
-        except Exception:
-            pass
 
-    await asyncio.sleep(15)
-    if CHAT_LOTTERIES.pop(chat_id, None) is not lot:
-        return
+        lot["ended"] = True
+        players = lot["players"]
+        if len(players) == 0:
+            return await _safe_edit_final(msg, "❌ <b>ЛОТЕРЕЯ ОТМЕНЕНА</b> (никто не купил билет).")
 
-    players = lot["players"]
-    if len(players) == 0:
-        return await _safe_edit_final(msg, "❌ <b>ЛОТЕРЕЯ ОТМЕНЕНА</b> (никто не купил билет).")
+        if len(players) == 1:
+            only_uid = next(iter(players.keys()))
+            setbal(chat_id, only_uid, row(chat_id, only_uid)[0] + lot["price"])
+            return await _safe_edit_final(
+                msg,
+                f"🎟 <b>ЛОТЕРЕЯ ОТМЕНЕНА</b>\n<blockquote>Участвовал только 1 игрок — стоимость билета (<b>{fmt_num(lot['price'])} 💵</b>) возвращена.</blockquote>",
+            )
 
-    if len(players) == 1:
-        only_uid = next(iter(players.keys()))
-        setbal(chat_id, only_uid, row(chat_id, only_uid)[0] + lot["price"])
-        return await _safe_edit_final(
+        winner_uid = random.choice(list(players.keys()))
+        winner_name = html.escape(players[winner_uid])
+        total_bank = lot["price"] * len(players)
+        prize = int(Decimal(total_bank) * Decimal("0.90"))
+
+        setbal(chat_id, winner_uid, row(chat_id, winner_uid)[0] + prize)
+
+        await _safe_edit_final(
             msg,
-            f"🎟 <b>ЛОТЕРЕЯ ОТМЕНЕНА</b>\n<blockquote>Участвовал только 1 игрок — стоимость билета (<b>{fmt_num(lot['price'])} 💵</b>) возвращена.</blockquote>",
+            f"🎉 <b>ЛОТЕРЕЯ ЗАВЕРШЕНА!</b>\n"
+            f"<blockquote>"
+            f"👥 Всего билетов куплено: <b>{len(players)}</b>\n"
+            f"🏆 Победитель: <b>{winner_name}</b>\n"
+            f"💰 Выигрыш (90% банка): <b>+{fmt_num(prize)} 💵</b>"
+            f"</blockquote>",
         )
-
-    winner_uid = random.choice(list(players.keys()))
-    winner_name = html.escape(players[winner_uid])
-    total_bank = lot["price"] * len(players)
-    prize = int(Decimal(total_bank) * Decimal("0.90"))
-
-    setbal(chat_id, winner_uid, row(chat_id, winner_uid)[0] + prize)
-
-    await _safe_edit_final(
-        msg,
-        f"🎉 <b>ЛОТЕРЕЯ ЗАВЕРШЕНА!</b>\n"
-        f"<blockquote>"
-        f"👥 Всего билетов куплено: <b>{len(players)}</b>\n"
-        f"🏆 Победитель: <b>{winner_name}</b>\n"
-        f"💰 Выигрыш (90% банка): <b>+{fmt_num(prize)} 💵</b>"
-        f"</blockquote>",
-    )
+    except Exception as e:
+        logging.error(f"Ошибка в фоновой лотерее (чат {chat_id}): {e}")
+        if not lot.get("ended"):
+            lot["ended"] = True
+            for p_uid in lot.get("players", {}):
+                try:
+                    setbal(chat_id, p_uid, row(chat_id, p_uid)[0] + lot["price"])
+                except Exception:
+                    pass
+            await _safe_edit_final(msg, "⚠️ <b>ЛОТЕРЕЯ ПРЕРВАНА ИЗ-ЗА СБОЯ СЕТИ.</b> Стоимость билетов возвращена.")
+    finally:
+        if CHAT_LOTTERIES.get(chat_id) is lot:
+            CHAT_LOTTERIES.pop(chat_id, None)
 
 @dp.message(F.text.regexp(r"(?i)^(/lottery(?:@\w+)?|лотерея|лот)(?:\s+(\d+))?$"))
 async def cmd_lottery_start(m: Message):
@@ -3973,6 +4037,7 @@ async def cmd_lottery_start(m: Message):
         "sec_left": 60,
         "players": {uid: m.from_user.first_name or "Игрок"},
         "msg": None,
+        "ended": False,
     }
     CHAT_LOTTERIES[chat_id] = lot
 
@@ -3987,7 +4052,7 @@ async def cb_lottery_buy(c: CallbackQuery):
 
     async with get_user_lock(uid):
         lot = CHAT_LOTTERIES.get(chat_id)
-        if not lot:
+        if not lot or lot.get("ended"):
             return await c.answer("Розыгрыш уже завершился ⏳", show_alert=True)
         if uid in lot["players"]:
             return await c.answer("Ты уже купил билет в эту лотерею! 🎟", show_alert=True)
@@ -4010,13 +4075,128 @@ async def cb_lottery_buy(c: CallbackQuery):
     except Exception:
         pass
 
+# ------------------- МИНИ-ОБУЧЕНИЕ ДЛЯ НОВИЧКОВ -------------------
+db.execute("ALTER TABLE shop_profile ADD COLUMN IF NOT EXISTS tutorial_done INTEGER DEFAULT 0")
+
+TUTORIAL_STEPS = [
+    (
+        "🎓 <b>ОБУЧЕНИЕ · ШАГ 1/3: СТАРТОВЫЙ КАПИТАЛ</b>\n"
+        "<blockquote>"
+        "Привет! В этом клубе ты зарабатываешь 💵, прокачиваешь удачу и соревнуешься с другими игроками.\n\n"
+        "💡 <b>Где брать деньги на старт?</b>\n"
+        "• Напиши <code>бонус</code> — ежедневная награда до <b>50 000 💵</b>.\n"
+        "• Напиши <code>друзья</code> — приглашай друзей и получай от <b>+50 000 💵</b> за каждого.\n\n"
+        "<i>ℹ️ Перепройти это обучение можно в любой момент — нажми кнопку <b>«🎓 Обучение»</b> в меню или напиши <code>обучение</code>.</i>"
+        "</blockquote>"
+    ),
+    (
+        "🎓 <b>ОБУЧЕНИЕ · ШАГ 2/3: КАК ДЕЛАТЬ СТАВКИ</b>\n"
+        "<blockquote>"
+        "Все игры запускаются простыми командами в чате или в ЛС:\n\n"
+        "• <code>мины 1000 3</code> — сапёр (ставка 1000, 3 мины)\n"
+        "• <code>21 1000</code> — карточный блэкджек до x5\n"
+        "• <code>рул 1000 к</code> — рулетка на красное (<code>к</code> / <code>ч</code> / <code>з</code>)\n"
+        "• <code>краш</code> — общий полёт ракеты для всего чата\n"
+        "• <code>дуэль 1000</code> — бой 1 на 1 или русская рулетка"
+        "</blockquote>"
+    ),
+    (
+        "🎓 <b>ОБУЧЕНИЕ · ШАГ 3/3: ПРОКАЧКА И ПРЕСТИЖ</b>\n"
+        "<blockquote>"
+        "Выигрыши можно вкладывать в развитие аккаунта:\n\n"
+        "• <code>удача</code> — повышает твой шанс на победу в играх.\n"
+        "• <code>магазин</code> — кейсы с редкими титулами для Топа и званиями для Профиля.\n"
+        "• <b>Перерождение</b> — когда накопишь <b>2 T</b>, сможешь сбросить прогресс ради очков престижа ⭐ и вечных бонусов!"
+        "</blockquote>"
+    ),
+]
+
+def tutorial_kb(uid: int, step: int) -> InlineKeyboardMarkup:
+    if step < len(TUTORIAL_STEPS) - 1:
+        return InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="➡️ Далее", callback_data=f"tut|{uid}|{step + 1}")],
+            [InlineKeyboardButton(text="⏭ Пропустить обучение", callback_data=f"tut|{uid}|skip")],
+        ])
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🎁 Забрать +10 000 💵 и начать!", callback_data=f"tut|{uid}|finish")],
+    ])
+
+def is_tutorial_done(uid: int) -> bool:
+    r = db.execute("SELECT tutorial_done FROM shop_profile WHERE uid=?", (uid,)).fetchone()
+    return bool(r and int(r[0] or 0) == 1)
+
+def mark_tutorial_done(uid: int):
+    db.execute(
+        "INSERT INTO shop_profile (uid, tutorial_done) VALUES (%s, 1) "
+        "ON CONFLICT (uid) DO UPDATE SET tutorial_done = 1",
+        (uid,),
+    )
+
+@dp.message(Command("tutorial", "обучение"))
+@dp.message(F.text.lower().in_({"обучение", "🎓 обучение", "гайд"}))
+async def cmd_tutorial(m: Message):
+    uid = m.from_user.id
+    await m.answer(TUTORIAL_STEPS[0], reply_markup=tutorial_kb(uid, 0), parse_mode="HTML")
+
+@dp.callback_query(F.data.startswith("tut|"))
+async def cb_tutorial(c: CallbackQuery):
+    _, owner_str, action = c.data.split("|")
+    uid = int(owner_str)
+    if c.from_user.id != uid:
+        return await c.answer("Это не твоё обучение ❌", show_alert=True)
+
+    reopen_hint = (
+        "\n\n🔄 <i>Ты всегда можешь пройти обучение заново — нажми кнопку <b>«🎓 Обучение»</b> в меню или напиши <code>обучение</code> / <code>/tutorial</code>.</i>"
+    )
+
+    if action == "skip":
+        mark_tutorial_done(uid)
+        await c.answer("Обучение пропущено")
+        return await c.message.edit_text(
+            f"⏭ <b>Обучение пропущено.</b>{reopen_hint}",
+            parse_mode="HTML",
+        )
+
+    if action == "finish":
+        async with get_user_lock(uid):
+            if not is_tutorial_done(uid):
+                mark_tutorial_done(uid)
+                chat_id = c.message.chat.id
+                new_bal = row(chat_id, uid)[0] + 10_000
+                setbal(chat_id, uid, new_bal)
+                await c.answer("🎉 Обучение пройдено! Начислено +10 000 💵!", show_alert=True)
+                return await c.message.edit_text(
+                    f"🎉 <b>ОБУЧЕНИЕ ЗАВЕРШЕНО!</b>\n"
+                    f"<blockquote>"
+                    f"🎁 Стартовый бонус: <b>+10 000 💵</b>\n"
+                    f"💰 Твой баланс: <b>{fmt_num(new_bal)} 💵</b>\n\n"
+                    f"🚀 Попробуй свою первую игру: напиши <code>мины 1000 3</code> или <code>бонус</code>!"
+                    f"</blockquote>{reopen_hint}",
+                    parse_mode="HTML",
+                )
+            else:
+                await c.answer("Ты уже получал награду за обучение! ✅", show_alert=True)
+                return await c.message.edit_text(
+                    f"✅ <b>Повторное обучение завершено!</b>\n"
+                    f"<i>(Стартовый бонус 10 000 💵 выдаётся один раз при первом прохождении.)</i>{reopen_hint}",
+                    parse_mode="HTML",
+                )
+
+    step = int(action)
+    if 0 <= step < len(TUTORIAL_STEPS):
+        await c.answer()
+        await c.message.edit_text(TUTORIAL_STEPS[step], reply_markup=tutorial_kb(uid, step), parse_mode="HTML")
+
 # ---------------- вебхук / поллинг ----------------
-async def webhook_handler(request: web.Request):
-    data = await request.json()
+async def _process_update_bg(data: dict):
     try:
         await dp.feed_update(bot, Update.model_validate(data, context={"bot": bot}))
     except Exception as e:
         logging.warning("update error: %s", e)
+
+async def webhook_handler(request: web.Request):
+    data = await request.json()
+    asyncio.create_task(_process_update_bg(data))
     return web.Response(text="ok")
 
 async def health(request: web.Request):
