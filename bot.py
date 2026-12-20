@@ -364,7 +364,7 @@ def track_chat_info(chat_obj):
 
 async def get_chat_link_and_title(c_id: int, cached_title: str = "", cached_uname: str = "") -> tuple[str, str | None]:
     title = cached_title or f"Чат {c_id}"
-    link = f"https://t.me{cached_uname}" if cached_uname else None
+    link = f"https://t.me/{cached_uname}" if cached_uname else None
 
     try:
         chat_info = await bot.get_chat(c_id)
@@ -376,7 +376,7 @@ async def get_chat_link_and_title(c_id: int, cached_title: str = "", cached_unam
             (title, uname, c_id),
         )
         if uname:
-            link = f"https://t.me{uname}"
+            link = f"https://t.me/{uname}"
         elif chat_info.invite_link:
             link = chat_info.invite_link
         else:
