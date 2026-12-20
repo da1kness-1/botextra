@@ -3516,7 +3516,7 @@ async def _run_crash_round(chat_id: int, lobby: dict):
         if CRASH_LOBBIES.get(chat_id) is lobby:
             CRASH_LOBBIES.pop(chat_id, None)
 
-@dp.message(lambda m: m.text and m.text.strip().lower() in {"краш", "/crash"})
+@dp.message(F.text.regexp(r"(?i)^(/crash(?:@\w+)?|краш)$"))
 async def cmd_crash_multi(m: Message):
     chat_id = m.chat.id
     if chat_id in CRASH_LOBBIES:
