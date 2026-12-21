@@ -192,6 +192,21 @@ db.execute(
 )
 db.execute("ALTER TABLE referrals ADD COLUMN IF NOT EXISTS games_played INTEGER DEFAULT 0")
 
+db.execute(
+    """CREATE TABLE IF NOT EXISTS user_quests(
+    uid BIGINT PRIMARY KEY,
+    qday TEXT DEFAULT '',
+    d_games INTEGER DEFAULT 0,
+    d_wins INTEGER DEFAULT 0,
+    d_cases INTEGER DEFAULT 0,
+    d_claimed TEXT DEFAULT '',
+    qweek TEXT DEFAULT '',
+    w_games INTEGER DEFAULT 0,
+    w_wins INTEGER DEFAULT 0,
+    w_cases INTEGER DEFAULT 0,
+    w_claimed TEXT DEFAULT '')"""
+)
+
 GLOBAL_CHAT = 0
 MAX_PLAYER_LUCK = 10.0
 LUCK_STEP = 0.2
@@ -208,6 +223,19 @@ BIZ_MONEY_BASE_PRICE = 50_000_000_000    # Старт денежного улу�
 BIZ_MONEY_INCOME_STEP = 500_000_000      # +500 млн/час за денежный уровень
 BIZ_PRESTIGE_INCOME_STEP = 5_000_000_000 # +5 млрд/час за престиж-уровень
 BIZ_MAX_HOURS = 6                        # Максимум 6 часов накопления
+
+# Задания и квесты: (код, название, описание, метрика, цель, базовая_награда)
+DAILY_QUESTS = [
+    ("d_g10", "Активный игрок", "Сыграть 10 игр", "games", 10, 50_000),
+    ("d_w5", "Полоса везения", "Победить 5 раз", "wins", 5, 100_000),
+    ("d_c1", "Охотник за лутом", "Открыть 1 кейс", "cases", 1, 150_000),
+]
+
+WEEKLY_QUESTS = [
+    ("w_g100", "Марафонец", "Сыграть 100 игр", "games", 100, 1_000_000),
+    ("w_w50", "Чемпион недели", "Победить 50 раз", "wins", 50, 2_500_000),
+    ("w_c10", "Коллекционер", "Открыть 10 кейсов", "cases", 10, 3_000_000),
+]
 
 # Цветовая редкость:
 # 🟦 Базовый (синий) | 🟩 Редкий (зелёный) | 🟪 Эпический (фиолетовый) | 🟥 Мифический (красный) | 🟨 Золотой (жёлтый)
@@ -614,9 +642,10 @@ def get_main_kb(uid: int, is_private: bool = True) -> ReplyKeyboardMarkup:
     rows = [
         [KeyboardButton(text="💵 Баланс"), KeyboardButton(text="🎁 Бонус")],
         [KeyboardButton(text="🍀 Удача"), KeyboardButton(text="🛒 Магазин")],
-        [KeyboardButton(text="🏢 Бизнес"), KeyboardButton(text="🎒 Инвентарь")],
-        [KeyboardButton(text="🤝 Друзья"), KeyboardButton(text="🏆 Топ")],
-        [KeyboardButton(text="📋 Меню"), KeyboardButton(text="🎓 Обучение")],
+        [KeyboardButton(text="🏢 Бизнес"), KeyboardButton(text="📜 Квесты")],
+        [KeyboardButton(text="🎒 Инвентарь"), KeyboardButton(text="🤝 Друзья")],
+        [KeyboardButton(text="🏆 Топ"), KeyboardButton(text="📋 Меню")],
+        [KeyboardButton(text="🎓 Обучение")],
     ]
     if is_private and is_admin(uid):
         rows.append([KeyboardButton(text="👑 Админ")])
@@ -656,7 +685,6 @@ MENU = (
     "🎟 <code>лотерея 1000</code> / <code>лот 1000</code> — общий розыгрыш в чате"
     "</blockquote>"
 )
-
 
 def cleanup_old_games():
     now = time.time()
@@ -752,6 +780,7 @@ def lucky_roll(chat, uid, base_win: bool) -> bool:
 def win(g, mult):
     amount = calc_win(g["bet"], mult)
     setbal(g["chat"], g["uid"], row(g["chat"], g["uid"])[0] + amount)
+    add_quest_progress(g["uid"], wins=1)
     return amount
 
 def win_text(chat, uid, amount: int) -> str:
@@ -782,6 +811,7 @@ def spend(m: Message, bet: int) -> bool:
         return False
     setbal(m.chat.id, m.from_user.id, bal - bet)
     add_ref_game(m.from_user.id)
+    add_quest_progress(m.from_user.id, games=1)
     return True
 
 # ------------------- общие (Часть 2.1: Меню, рефералы, баланс и бонус) -------------------
@@ -819,7 +849,7 @@ async def cmd_start(m: Message, is_new_ref: bool = False):
 async def cmd_ref(m: Message):
     uid = m.from_user.id
     bot_info = await bot.get_me()
-    ref_link = f"https://t.me{bot_info.username}?start=ref_{uid}"
+    ref_link = f"https://t.me/{bot_info.username}?start=ref_{uid}"
 
     done_cnt = db.execute(
         "SELECT COUNT(*) FROM referrals WHERE referrer_id=? AND rewarded=1",
@@ -2055,8 +2085,35 @@ async def cb_business(c: CallbackQuery):
         except Exception:
             pass
 
-
 # ------------------- КВЕСТЫ (ЕЖЕДНЕВНЫЕ И ЕЖЕНЕДЕЛЬНЫЕ) -------------------
+db.execute(
+    """CREATE TABLE IF NOT EXISTS user_quests(
+    uid BIGINT PRIMARY KEY,
+    qday TEXT DEFAULT '',
+    d_games INTEGER DEFAULT 0,
+    d_wins INTEGER DEFAULT 0,
+    d_cases INTEGER DEFAULT 0,
+    d_claimed TEXT DEFAULT '',
+    qweek TEXT DEFAULT '',
+    w_games INTEGER DEFAULT 0,
+    w_wins INTEGER DEFAULT 0,
+    w_cases INTEGER DEFAULT 0,
+    w_claimed TEXT DEFAULT '')"""
+)
+
+# Формат: (код, название, описание, метрика, цель, базовая_награда)
+DAILY_QUESTS = [
+    ("d_g10", "Активный игрок", "Сыграть 10 игр", "games", 10, 50_000),
+    ("d_w5", "Полоса везения", "Победить 5 раз", "wins", 5, 100_000),
+    ("d_c1", "Охотник за лутом", "Открыть 1 кейс", "cases", 1, 150_000),
+]
+
+WEEKLY_QUESTS = [
+    ("w_g100", "Марафонец", "Сыграть 100 игр", "games", 100, 1_000_000),
+    ("w_w50", "Чемпион недели", "Победить 50 раз", "wins", 50, 2_500_000),
+    ("w_c10", "Коллекционер", "Открыть 10 кейсов", "cases", 10, 3_000_000),
+]
+
 def _cur_day_str() -> str:
     return datetime.date.today().isoformat()
 
@@ -2123,6 +2180,21 @@ def add_quest_progress(uid: int, games: int = 0, wins: int = 0, cases: int = 0):
         "WHERE uid = %s",
         (games, wins, cases, games, wins, cases, uid),
     )
+
+def win(g, mult):
+    amount = calc_win(g["bet"], mult)
+    setbal(g["chat"], g["uid"], row(g["chat"], g["uid"])[0] + amount)
+    add_quest_progress(g["uid"], wins=1)
+    return amount
+
+def spend(m: Message, bet: int) -> bool:
+    bal = row(m.chat.id, m.from_user.id)[0]
+    if bal < bet:
+        return False
+    setbal(m.chat.id, m.from_user.id, bal - bet)
+    add_ref_game(m.from_user.id)
+    add_quest_progress(m.from_user.id, games=1)
+    return True
 
 def render_quests_menu(uid: int) -> tuple[str, InlineKeyboardMarkup]:
     q = get_quest_row(uid)
@@ -2227,7 +2299,6 @@ async def cb_quests(c: CallbackQuery):
             await c.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
         except Exception:
             pass
-
 
 # ------------------- МАГАЗИН (Часть 1: Меню и навигация) -------------------
 def shop_main_kb(uid: int) -> InlineKeyboardMarkup:
