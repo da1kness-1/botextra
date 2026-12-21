@@ -49,7 +49,7 @@ class PGWrapper:
     def _init_pool(self):
         for attempt in range(5):
             try:
-                self.db_pool = pool.ThreadedConnectionPool(1, 10, self.url, connect_timeout=15)
+                self.db_pool = pool.ThreadedConnectionPool(1, 20, self.url, connect_timeout=25)
                 break
             except Exception as e:
                 logging.warning(f"Ожидание пробуждения БД Neon (попытка {attempt + 1}/5): {e}")
@@ -87,6 +87,12 @@ class PGWrapper:
                         self.db_pool.putconn(conn, close=True)
                     except Exception:
                         pass
+                try:
+                    if self.db_pool:
+                        self.db_pool.closeall()
+                except Exception:
+                    pass
+                self.db_pool = None
                 if attempt == 2:
                     raise
                 time.sleep(1.5)
@@ -4259,6 +4265,16 @@ async def webhook_handler(request: web.Request):
 async def health(request: web.Request):
     return web.Response(text="ok")
 
+async def auto_db_maintenance():
+    while True:
+        await asyncio.sleep(43200)
+        try:
+            db.execute("DELETE FROM chat_members WHERE uid NOT IN (SELECT uid FROM users WHERE bal > 0)")
+            db.execute("VACUUM")
+            logging.info("Плановая очистка БД выполнена")
+        except Exception as e:
+            logging.warning("Ошибка плановой очистки БД: %s", e)
+
 async def start_webhook():
     app = web.Application()
     app.router.add_post("/webhook", webhook_handler)
@@ -4268,10 +4284,15 @@ async def start_webhook():
     site = web.TCPSite(runner, "0.0.0.0", PORT)
     await site.start()
     await setup_bot_commands()
-    await bot.set_webhook(f"{WEBHOOK_URL}/webhook", secret_token=WEBHOOK_SECRET)
+    await bot.set_webhook(
+        f"{WEBHOOK_URL}/webhook",
+        secret_token=WEBHOOK_SECRET,
+        drop_pending_updates=True,
+    )
     logging.info("webhook set: %s/webhook", WEBHOOK_URL)
 
 async def main():
+    asyncio.create_task(auto_db_maintenance())
     if WEBHOOK_URL:
         await start_webhook()
         await asyncio.Event().wait()
