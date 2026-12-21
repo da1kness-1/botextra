@@ -177,6 +177,10 @@ db.execute("ALTER TABLE shop_profile ADD COLUMN IF NOT EXISTS prestige_luck_lvl 
 db.execute("ALTER TABLE shop_profile ADD COLUMN IF NOT EXISTS prestige_bonus_lvl INTEGER DEFAULT 0")
 db.execute("ALTER TABLE shop_profile ADD COLUMN IF NOT EXISTS inv_titles TEXT DEFAULT ''")
 db.execute("ALTER TABLE shop_profile ADD COLUMN IF NOT EXISTS inv_ranks TEXT DEFAULT ''")
+db.execute("ALTER TABLE shop_profile ADD COLUMN IF NOT EXISTS biz_unlocked INTEGER DEFAULT 0")
+db.execute("ALTER TABLE shop_profile ADD COLUMN IF NOT EXISTS biz_money_lvl INTEGER DEFAULT 0")
+db.execute("ALTER TABLE shop_profile ADD COLUMN IF NOT EXISTS biz_prestige_lvl INTEGER DEFAULT 0")
+db.execute("ALTER TABLE shop_profile ADD COLUMN IF NOT EXISTS biz_last_collect DOUBLE PRECISION DEFAULT 0")
 
 db.execute(
     """CREATE TABLE IF NOT EXISTS referrals(
@@ -196,6 +200,14 @@ PRESTIGE_PRICE = 2 * (10**12)  # Стартовая цена 1-го переро
 REF_BASE_REWARD = 50_000        # Награда за 1-го друга (дальше +50 000 за каждого)
 REF_MIN_SECONDS = 900           # 15 минут (900 сек.) с момента входа друга
 REF_MIN_GAMES = 3               # Минимум 3 ставки/игры, чтобы друг засчитался
+
+# Константы оффлайн-бизнеса
+BIZ_UNLOCK_PTS = 1                       # Открытие за 1 ⭐
+BIZ_BASE_INCOME = 500_000_000            # Базовый доход: 500 млн/час
+BIZ_MONEY_BASE_PRICE = 50_000_000_000    # Старт денежного улучшения: 50 млрд
+BIZ_MONEY_INCOME_STEP = 500_000_000      # +500 млн/час за денежный уровень
+BIZ_PRESTIGE_INCOME_STEP = 5_000_000_000 # +5 млрд/час за престиж-уровень
+BIZ_MAX_HOURS = 6                        # Максимум 6 часов накопления
 
 # Цветовая редкость:
 # 🟦 Базовый (синий) | 🟩 Редкий (зелёный) | 🟪 Эпический (фиолетовый) | 🟥 Мифический (красный) | 🟨 Золотой (жёлтый)
@@ -602,9 +614,9 @@ def get_main_kb(uid: int, is_private: bool = True) -> ReplyKeyboardMarkup:
     rows = [
         [KeyboardButton(text="💵 Баланс"), KeyboardButton(text="🎁 Бонус")],
         [KeyboardButton(text="🍀 Удача"), KeyboardButton(text="🛒 Магазин")],
-        [KeyboardButton(text="🎒 Инвентарь"), KeyboardButton(text="🤝 Друзья")],
-        [KeyboardButton(text="🏆 Топ"), KeyboardButton(text="📋 Меню")],
-        [KeyboardButton(text="🎓 Обучение")],
+        [KeyboardButton(text="🏢 Бизнес"), KeyboardButton(text="🎒 Инвентарь")],
+        [KeyboardButton(text="🤝 Друзья"), KeyboardButton(text="🏆 Топ")],
+        [KeyboardButton(text="📋 Меню"), KeyboardButton(text="🎓 Обучение")],
     ]
     if is_private and is_admin(uid):
         rows.append([KeyboardButton(text="👑 Админ")])
@@ -621,6 +633,8 @@ MENU = (
     "<blockquote>"
     "💵 <code>б</code> / <code>баланс</code> — профиль и лимит\n"
     "🎁 <code>бонус</code> — ежедневная награда (до 50 000 💵 + бонус престижа)\n"
+    "📜 <code>квесты</code> / <code>/quests</code> — ежедневные и еженедельные задания\n"
+    "🏢 <code>бизнес</code> / <code>/business</code> — пассивный оффлайн-доход (сбор каждые 6 ч.)\n"
     "🤝 <code>друзья</code> / <code>реф</code> — пригласить друга (+50 000 💵 за каждого)\n"
     "🍀 <code>удача</code> — прокачка шанса победы (до +4%)\n"
     "🛒 <code>магазин</code> — кейсы, звания, лимит и перерождение\n"
@@ -642,6 +656,7 @@ MENU = (
     "🎟 <code>лотерея 1000</code> / <code>лот 1000</code> — общий розыгрыш в чате"
     "</blockquote>"
 )
+
 
 def cleanup_old_games():
     now = time.time()
@@ -769,7 +784,7 @@ def spend(m: Message, bet: int) -> bool:
     add_ref_game(m.from_user.id)
     return True
 
-# ------------------- общие (Часть 2: Меню, баланс, бонус, удача и переводы) -------------------
+# ------------------- общие (Часть 2.1: Меню, рефералы, баланс и бонус) -------------------
 @dp.message(Command("start", "help"))
 @dp.message(F.text.lower().in_({"меню", "📋 меню", "помощь", "правила"}))
 async def cmd_start(m: Message, is_new_ref: bool = False):
@@ -804,7 +819,7 @@ async def cmd_start(m: Message, is_new_ref: bool = False):
 async def cmd_ref(m: Message):
     uid = m.from_user.id
     bot_info = await bot.get_me()
-    ref_link = f"https://t.me/{bot_info.username}?start=ref_{uid}"
+    ref_link = f"https://t.me{bot_info.username}?start=ref_{uid}"
 
     done_cnt = db.execute(
         "SELECT COUNT(*) FROM referrals WHERE referrer_id=? AND rewarded=1",
@@ -900,6 +915,8 @@ async def cmd_bonus(m: Message):
         f"</blockquote>",
         parse_mode="HTML",
     )
+
+# ------------------- общие (Часть 2.2: Удача и переводы) -------------------
 def luck_kb(uid: int, price: int | None) -> InlineKeyboardMarkup | None:
     if price is None:
         return None
@@ -1031,6 +1048,8 @@ async def setup_bot_commands():
         BotCommand(command="lottery", description="🎟 Запустить лотерею чата (напр. /lottery 1000)"),
         BotCommand(command="crash", description="🚀 Запустить общий полёт Краш"),
         BotCommand(command="shop", description="🛒 Магазин кейсов, титулов и перерождения"),
+        BotCommand(command="business", description="🏢 Оффлайн-бизнес и пассивный доход"),
+        BotCommand(command="quests", description="📜 Ежедневные и еженедельные квесты"),
         BotCommand(command="inv", description="🎒 Инвентарь титулов и званий"),
         BotCommand(command="ref", description="🤝 Пригласить друзей и получить бонус"),
         BotCommand(command="bonus", description="🎁 Забрать ежедневный бонус"),
@@ -1042,11 +1061,11 @@ async def setup_bot_commands():
 
 # ------------------- ПРОВЕРКА ПОДПИСКИ -------------------
 EXACT_TRIGGERS = {
-    "б", "баланс", "бонус", "удача", "магазин", "инвентарь", "инв",
-    "топ", "топ мира", "мировой топ", "топ чата", "меню", "помощь", "правила",
+    "б", "баланс", "бонус", "удача", "магазин", "бизнес", "биз", "квесты", "задания",
+    "инвентарь", "инв", "топ", "топ мира", "мировой топ", "топ чата", "меню", "помощь", "правила",
     "реф", "друзья", "рефералы", "админ", "лог", "краш",
     "безлимит", "вернутьлимит", "сброслимит", "обучение", "гайд",
-    "💵 баланс", "🎁 бонус", "🍀 удача", "🛒 магазин", "🎒 инвентарь",
+    "💵 баланс", "🎁 бонус", "🍀 удача", "🛒 магазин", "🏢 бизнес", "📜 квесты", "🎒 инвентарь",
     "🏆 топ", "📋 меню", "👑 админ", "🌍 топ мира", "🤝 друзья", "🎓 обучение",
 }
 
@@ -1861,6 +1880,355 @@ async def cmd_eco_input(m: Message):
             parse_mode="HTML",
         )
 
+# ------------------- ОФФЛАЙН-БИЗНЕС -------------------
+def get_biz_info(uid: int) -> tuple[bool, int, int, float]:
+    r = db.execute(
+        "SELECT biz_unlocked, biz_money_lvl, biz_prestige_lvl, biz_last_collect FROM shop_profile WHERE uid=?",
+        (uid,),
+    ).fetchone()
+    if not r:
+        return False, 0, 0, 0.0
+    return bool(r[0]), int(r[1] or 0), int(r[2] or 0), float(r[3] or 0.0)
+
+def get_biz_income_per_hour(money_lvl: int, prestige_lvl: int) -> int:
+    return BIZ_BASE_INCOME + (money_lvl * BIZ_MONEY_INCOME_STEP) + (prestige_lvl * BIZ_PRESTIGE_INCOME_STEP)
+
+def get_biz_money_price(money_lvl: int) -> int:
+    return BIZ_MONEY_BASE_PRICE * (2 ** max(0, money_lvl))
+
+def get_biz_prestige_price(prestige_lvl: int) -> int:
+    return 1 + (max(0, prestige_lvl) // 5)
+
+def calc_biz_accumulated(uid: int) -> tuple[int, int, int]:
+    unlocked, m_lvl, p_lvl, last_ts = get_biz_info(uid)
+    if not unlocked or last_ts <= 0:
+        return 0, 0, BIZ_MAX_HOURS * 3600
+    max_sec = BIZ_MAX_HOURS * 3600
+    elapsed = max(0, int(time.time() - last_ts))
+    effective_sec = min(elapsed, max_sec)
+    hourly = get_biz_income_per_hour(m_lvl, p_lvl)
+    earned = (hourly * effective_sec) // 3600
+    return int(earned), effective_sec, max_sec
+
+def fmt_duration(seconds: int) -> str:
+    h = seconds // 3600
+    m = (seconds % 3600) // 60
+    if h > 0:
+        return f"{h} ч. {m} мин."
+    return f"{m} мин."
+
+def render_biz_menu(chat: int, uid: int) -> tuple[str, InlineKeyboardMarkup]:
+    unlocked, m_lvl, p_lvl, _ = get_biz_info(uid)
+    bal = row(chat, uid)[0]
+    _, p_pts, _, _ = get_prestige_info(uid)
+
+    if not unlocked:
+        text = (
+            f"🏢 <b>ОФФЛАЙН-БИЗНЕС · ОТКРЫТИЕ</b>\n"
+            f"<blockquote>"
+            f"💼 Бизнес приносит пассивный доход даже когда ты не в сети!\n"
+            f"⏳ Склад копит прибыль до <b>{BIZ_MAX_HOURS} часов</b> подряд.\n"
+            f"💵 Стартовый доход: <b>{fmt_num(BIZ_BASE_INCOME)} 💵 / час</b>\n\n"
+            f"🏷 Цена открытия: <b>{BIZ_UNLOCK_PTS} ⭐</b> (очко престижа)\n"
+            f"⭐ Твои очки престижа: <b>{p_pts} ⭐</b>"
+            f"</blockquote>"
+        )
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text=f"🔓 Открыть бизнес ({BIZ_UNLOCK_PTS} ⭐)", callback_data=f"biz|unlock|{uid}")]
+        ])
+        return text, kb
+
+    earned, elapsed_sec, max_sec = calc_biz_accumulated(uid)
+    hourly = get_biz_income_per_hour(m_lvl, p_lvl)
+    max_bank = hourly * BIZ_MAX_HOURS
+    m_price = get_biz_money_price(m_lvl)
+    p_price = get_biz_prestige_price(p_lvl)
+
+    status_line = (
+        f"✅ <b>Склад заполнен! ({BIZ_MAX_HOURS}/{BIZ_MAX_HOURS} ч.)</b>"
+        if elapsed_sec >= max_sec
+        else f"⏳ Накоплено за: <b>{fmt_duration(elapsed_sec)}</b> из {BIZ_MAX_HOURS} ч."
+    )
+
+    text = (
+        f"🏢 <b>ТВОЙ ОФФЛАЙН-БИЗНЕС</b>\n"
+        f"<blockquote>"
+        f"📈 Доход в час: <b>{fmt_num(hourly)} 💵</b>\n"
+        f"📦 Вместимость склада (6 ч.): <b>{fmt_num(max_bank)} 💵</b>\n"
+        f"{status_line}\n"
+        f"💰 Готово к сбору: <b>{fmt_num(earned)} 💵</b>\n\n"
+        f"🛠 <b>Уровни улучшений (не сбрасываются!):</b>\n"
+        f"• 💵 Денежный уровень: <b>{m_lvl}</b> (+{fmt_num(BIZ_MONEY_INCOME_STEP)}/ч за ур.)\n"
+        f"• ⭐ Престиж-уровень: <b>{p_lvl}</b> (+{fmt_num(BIZ_PRESTIGE_INCOME_STEP)}/ч за ур.)"
+        f"</blockquote>\n"
+        f"💵 Баланс: <b>{fmt_num(bal)} 💵</b> · ⭐ Престиж: <b>{p_pts} ⭐</b>"
+    )
+
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f"💰 Собрать прибыль ({fmt_num(earned)} 💵)", callback_data=f"biz|collect|{uid}")],
+        [InlineKeyboardButton(text=f"⬆️ Улучшить доход ({fmt_num(m_price)} 💵)", callback_data=f"biz|up_money|{uid}")],
+        [InlineKeyboardButton(text=f"⭐ Престиж-апгрейд ({p_price} ⭐)", callback_data=f"biz|up_prest|{uid}")],
+    ])
+    return text, kb
+
+@dp.message(Command("business", "бизнес"))
+@dp.message(F.text.lower().in_({"бизнес", "биз", "🏢 бизнес"}))
+async def cmd_business(m: Message):
+    text, kb = render_biz_menu(m.chat.id, m.from_user.id)
+    await m.answer(text, reply_markup=kb, parse_mode="HTML")
+
+@dp.callback_query(F.data.startswith("biz|"))
+async def cb_business(c: CallbackQuery):
+    _, action, owner_str = c.data.split("|")
+    uid = int(owner_str)
+    if c.from_user.id != uid:
+        return await c.answer("Это не твой бизнес ❌", show_alert=True)
+
+    async with get_user_lock(uid):
+        chat = c.message.chat.id
+        unlocked, m_lvl, p_lvl, _ = get_biz_info(uid)
+        bal = row(chat, uid)[0]
+        _, p_pts, _, _ = get_prestige_info(uid)
+
+        if action == "unlock":
+            if unlocked:
+                return await c.answer("Бизнес уже открыт!", show_alert=True)
+            if p_pts < BIZ_UNLOCK_PTS:
+                return await c.answer(
+                    f"Не хватает очков престижа! Нужно {BIZ_UNLOCK_PTS} ⭐ (сделай 1-е перерождение в Магазине).",
+                    show_alert=True,
+                )
+            spend_prestige_pts(uid, BIZ_UNLOCK_PTS)
+            db.execute(
+                "UPDATE shop_profile SET biz_unlocked = 1, biz_last_collect = %s WHERE uid = %s",
+                (time.time(), uid),
+            )
+            await c.answer("🎉 Бизнес открыт! Пассивный доход запущен!", show_alert=True)
+
+        elif action == "collect":
+            if not unlocked:
+                return await c.answer("Сначала открой бизнес!", show_alert=True)
+            earned, _, _ = calc_biz_accumulated(uid)
+            if earned <= 0:
+                return await c.answer("⏳ Пока нечего собирать, подожди пару минут!", show_alert=True)
+            setbal(chat, uid, bal + earned)
+            db.execute("UPDATE shop_profile SET biz_last_collect = %s WHERE uid = %s", (time.time(), uid))
+            await c.answer(f"💰 Собрано +{fmt_num(earned)} 💵! Таймер 6 часов обновлён.", show_alert=True)
+
+        elif action == "up_money":
+            if not unlocked:
+                return await c.answer("Сначала открой бизнес!", show_alert=True)
+            price = get_biz_money_price(m_lvl)
+            if bal < price:
+                return await c.answer(f"Не хватает 💵! Нужно {fmt_num(price)}", show_alert=True)
+
+            earned, _, _ = calc_biz_accumulated(uid)
+            setbal(chat, uid, (bal - price) + earned)
+            db.execute(
+                "UPDATE shop_profile SET biz_money_lvl = %s, biz_last_collect = %s WHERE uid = %s",
+                (m_lvl + 1, time.time(), uid),
+            )
+            extra_note = f" (и собрано {fmt_num(earned)} 💵)" if earned > 0 else ""
+            await c.answer(f"⬆️ Доход бизнеса увеличен на +500 млн/час{extra_note}!", show_alert=True)
+
+        elif action == "up_prest":
+            if not unlocked:
+                return await c.answer("Сначала открой бизнес!", show_alert=True)
+            price = get_biz_prestige_price(p_lvl)
+            if p_pts < price:
+                return await c.answer(f"Не хватает очков престижа! Нужно {price} ⭐", show_alert=True)
+
+            earned, _, _ = calc_biz_accumulated(uid)
+            if earned > 0:
+                setbal(chat, uid, bal + earned)
+            spend_prestige_pts(uid, price)
+            db.execute(
+                "UPDATE shop_profile SET biz_prestige_lvl = %s, biz_last_collect = %s WHERE uid = %s",
+                (p_lvl + 1, time.time(), uid),
+            )
+            extra_note = f" (и собрано {fmt_num(earned)} 💵)" if earned > 0 else ""
+            await c.answer(f"⭐ Престиж-улучшение куплено! Доход +5 млрд/час{extra_note}!", show_alert=True)
+
+        text, kb = render_biz_menu(chat, uid)
+        try:
+            await c.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+        except Exception:
+            pass
+
+
+# ------------------- КВЕСТЫ (ЕЖЕДНЕВНЫЕ И ЕЖЕНЕДЕЛЬНЫЕ) -------------------
+def _cur_day_str() -> str:
+    return datetime.date.today().isoformat()
+
+def _cur_week_str() -> str:
+    iso = datetime.date.today().isocalendar()
+    return f"{iso[0]}-W{iso[1]:02d}"
+
+def get_quest_row(uid: int) -> dict:
+    today = _cur_day_str()
+    week = _cur_week_str()
+    r = db.execute(
+        "SELECT qday, d_games, d_wins, d_cases, d_claimed, qweek, w_games, w_wins, w_cases, w_claimed "
+        "FROM user_quests WHERE uid=?",
+        (uid,),
+    ).fetchone()
+
+    if not r:
+        db.execute(
+            "INSERT INTO user_quests (uid, qday, d_games, d_wins, d_cases, d_claimed, qweek, w_games, w_wins, w_cases, w_claimed) "
+            "VALUES (%s, %s, 0, 0, 0, '', %s, 0, 0, 0, '')",
+            (uid, today, week),
+        )
+        return {
+            "d_games": 0, "d_wins": 0, "d_cases": 0, "d_claimed": set(),
+            "w_games": 0, "w_wins": 0, "w_cases": 0, "w_claimed": set(),
+        }
+
+    qday, d_g, d_w, d_c, d_cl, qweek, w_g, w_w, w_c, w_cl = r
+    need_update = False
+
+    if qday != today:
+        d_g, d_w, d_c, d_cl = 0, 0, 0, ""
+        need_update = True
+    if qweek != week:
+        w_g, w_w, w_c, w_cl = 0, 0, 0, ""
+        need_update = True
+
+    if need_update:
+        db.execute(
+            "UPDATE user_quests SET qday=%s, d_games=%s, d_wins=%s, d_cases=%s, d_claimed=%s, "
+            "qweek=%s, w_games=%s, w_wins=%s, w_cases=%s, w_claimed=%s WHERE uid=%s",
+            (today, d_g, d_w, d_c, d_cl, week, w_g, w_w, w_c, w_cl, uid),
+        )
+
+    return {
+        "d_games": int(d_g or 0),
+        "d_wins": int(d_w or 0),
+        "d_cases": int(d_c or 0),
+        "d_claimed": {x for x in (d_cl or "").split(",") if x},
+        "w_games": int(w_g or 0),
+        "w_wins": int(w_w or 0),
+        "w_cases": int(w_c or 0),
+        "w_claimed": {x for x in (w_cl or "").split(",") if x},
+    }
+
+def add_quest_progress(uid: int, games: int = 0, wins: int = 0, cases: int = 0):
+    if not uid or (games == 0 and wins == 0 and cases == 0):
+        return
+    get_quest_row(uid)
+    db.execute(
+        "UPDATE user_quests SET "
+        "d_games = d_games + %s, d_wins = d_wins + %s, d_cases = d_cases + %s, "
+        "w_games = w_games + %s, w_wins = w_wins + %s, w_cases = w_cases + %s "
+        "WHERE uid = %s",
+        (games, wins, cases, games, wins, cases, uid),
+    )
+
+def render_quests_menu(uid: int) -> tuple[str, InlineKeyboardMarkup]:
+    q = get_quest_row(uid)
+    p_lvl, _, _, _ = get_prestige_info(uid)
+    mult = 1 + max(0, p_lvl)
+
+    daily_lines = []
+    kb_rows = []
+
+    for code, title, desc, metric, target, base_rew in DAILY_QUESTS:
+        cur = q[f"d_{metric}"]
+        reward = base_rew * mult
+        claimed = code in q["d_claimed"]
+        if claimed:
+            status = "✅ Получено"
+        elif cur >= target:
+            status = f"🎁 Готово! (<b>+{fmt_num(reward)} 💵</b>)"
+            kb_rows.append([InlineKeyboardButton(text=f"🎁 Забрать: {title} (+{fmt_num(reward)} 💵)", callback_data=f"qst|{code}|{uid}")])
+        else:
+            status = f"⏳ <b>{cur} / {target}</b> · Награда: <b>{fmt_num(reward)} 💵</b>"
+        daily_lines.append(f"• <b>{title}</b> ({desc}) — {status}")
+
+    weekly_lines = []
+    for code, title, desc, metric, target, base_rew in WEEKLY_QUESTS:
+        cur = q[f"w_{metric}"]
+        reward = base_rew * mult
+        claimed = code in q["w_claimed"]
+        if claimed:
+            status = "✅ Получено"
+        elif cur >= target:
+            status = f"🎁 Готово! (<b>+{fmt_num(reward)} 💵</b>)"
+            kb_rows.append([InlineKeyboardButton(text=f"🎁 Забрать: {title} (+{fmt_num(reward)} 💵)", callback_data=f"qst|{code}|{uid}")])
+        else:
+            status = f"⏳ <b>{cur} / {target}</b> · Награда: <b>{fmt_num(reward)} 💵</b>"
+        weekly_lines.append(f"• <b>{title}</b> ({desc}) — {status}")
+
+    kb_rows.append([InlineKeyboardButton(text="🔄 Обновить прогресс", callback_data=f"qst|refresh|{uid}")])
+
+    text = (
+        f"📜 <b>КВЕСТЫ И ЗАДАНИЯ (Множитель престижа: ×{mult})</b>\n\n"
+        f"📅 <b>Ежедневные задания (сброс в 00:00):</b>\n"
+        f"<blockquote>" + "\n".join(daily_lines) + "</blockquote>\n\n"
+        f"🗓 <b>Еженедельные задания (сброс в ПН):</b>\n"
+        f"<blockquote>" + "\n".join(weekly_lines) + "</blockquote>"
+    )
+    return text, InlineKeyboardMarkup(inline_keyboard=kb_rows)
+
+@dp.message(Command("quests", "квесты"))
+@dp.message(F.text.lower().in_({"квесты", "задания", "📜 квесты"}))
+async def cmd_quests(m: Message):
+    text, kb = render_quests_menu(m.from_user.id)
+    await m.answer(text, reply_markup=kb, parse_mode="HTML")
+
+@dp.callback_query(F.data.startswith("qst|"))
+async def cb_quests(c: CallbackQuery):
+    _, code, owner_str = c.data.split("|")
+    uid = int(owner_str)
+    if c.from_user.id != uid:
+        return await c.answer("Это не твои квесты ❌", show_alert=True)
+
+    if code == "refresh":
+        text, kb = render_quests_menu(uid)
+        try:
+            await c.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+        except Exception:
+            pass
+        return await c.answer("🔄 Прогресс обновлён!")
+
+    async with get_user_lock(uid):
+        q = get_quest_row(uid)
+        p_lvl, _, _, _ = get_prestige_info(uid)
+        mult = 1 + max(0, p_lvl)
+
+        all_quests = [(True, item) for item in DAILY_QUESTS] + [(False, item) for item in WEEKLY_QUESTS]
+        found = next(((is_d, item) for is_d, item in all_quests if item[0] == code), None)
+        if not found:
+            return await c.answer("Квест не найден ❌", show_alert=True)
+
+        is_daily, (q_code, title, _, metric, target, base_rew) = found
+        claimed_set = q["d_claimed"] if is_daily else q["w_claimed"]
+        cur_val = q[f"d_{metric}"] if is_daily else q[f"w_{metric}"]
+
+        if q_code in claimed_set:
+            return await c.answer("Награда за этот квест уже получена ✅", show_alert=True)
+        if cur_val < target:
+            return await c.answer(f"Квест ещё не выполнен ({cur_val}/{target}) ⏳", show_alert=True)
+
+        reward = base_rew * mult
+        claimed_set.add(q_code)
+        col_name = "d_claimed" if is_daily else "w_claimed"
+        db.execute(
+            f"UPDATE user_quests SET {col_name} = %s WHERE uid = %s",
+            (",".join(sorted(claimed_set)), uid),
+        )
+
+        chat = c.message.chat.id
+        setbal(chat, uid, row(chat, uid)[0] + reward)
+        await c.answer(f"🎉 Награда за «{title}» получена: +{fmt_num(reward)} 💵!", show_alert=True)
+
+        text, kb = render_quests_menu(uid)
+        try:
+            await c.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+        except Exception:
+            pass
+
+
 # ------------------- МАГАЗИН (Часть 1: Меню и навигация) -------------------
 def shop_main_kb(uid: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
@@ -2096,7 +2464,7 @@ async def cb_top_switch(c: CallbackQuery):
         pass
     await c.answer()
 
-# ------------------- МАГАЗИН (Часть 2: Покупки и кейсы) -------------------
+# ------------------- МАГАЗИН (Часть 2.1: Перерождение и косметика) -------------------
 @dp.callback_query(F.data.startswith("shpb|"))
 async def cb_shop_buy(c: CallbackQuery):
     _, item, owner_str = c.data.split("|")
@@ -2203,6 +2571,7 @@ async def cb_shop_buy(c: CallbackQuery):
             await c.answer(f"✅ Звание «{saved_rank}» снова надето!", show_alert=True)
             return await c.message.edit_text(shop_main_text(chat, uid), reply_markup=shop_main_kb(uid), parse_mode="HTML")
 
+        # ------------------- МАГАЗИН (Часть 2.2: Лимит, звания и кейсы) -------------------
         # Покупка расширения лимита (цена ×2 после каждой покупки)
         if item == "lim":
             _, _, extra = get_shop_profile(uid)
@@ -2256,6 +2625,7 @@ async def cb_shop_buy(c: CallbackQuery):
                 return await c.answer(f"Не хватает 💵! Нужно {fmt_num(price)}", show_alert=True)
 
             setbal(chat, uid, bal - price)
+            add_quest_progress(uid, cases=1)
             roll = random.randint(1, 100)
 
             won_title = None
@@ -4162,12 +4532,13 @@ TUTORIAL_STEPS = [
         "</blockquote>"
     ),
     (
-        "🎓 <b>ОБУЧЕНИЕ · ШАГ 3/3: ПРОКАЧКА И ПРЕСТИЖ</b>\n"
+        "🎓 <b>ОБУЧЕНИЕ · ШАГ 3/3: ПРОКАЧКА, БИЗНЕС И ПРЕСТИЖ</b>\n"
         "<blockquote>"
         "Выигрыши можно вкладывать в развитие аккаунта:\n\n"
         "• <code>удача</code> — повышает твой шанс на победу в играх.\n"
         "• <code>магазин</code> — кейсы с редкими титулами для Топа и званиями для Профиля.\n"
-        "• <b>Перерождение</b> — когда накопишь <b>2 T</b>, сможешь сбросить прогресс ради очков престижа ⭐ и вечных бонусов!"
+        "• <b>Перерождение</b> — накопи <b>2 T</b>, чтобы сбросить прогресс ради очков престижа ⭐.\n"
+        "• <code>бизнес</code> — открывается за <b>1 ⭐</b> и приносит пассивный доход даже оффлайн (собирай прибыль каждые 6 часов!)."
         "</blockquote>"
     ),
 ]
